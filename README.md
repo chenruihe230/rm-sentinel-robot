@@ -8,8 +8,8 @@
 阶段 0：总体设计冻结              ✅
 阶段 1：四轮独立速度 PID          ✅
 阶段 2：运动学、里程计与 IMU       ✅
-阶段 3：底盘补测与基础通信         进行中
-阶段 4：二维云台                  未开始
+阶段 3：底盘补测与基础通信         完成
+阶段 4：云台/视觉沙盒完成，融合待批准
 阶段 5：视觉目标追踪              未开始
 阶段 6：发射机构与完整通信安全     未开始
 阶段 7：激光雷达与自主导航         未开始
@@ -56,7 +56,7 @@ AI_COLLAB/          多 AI 协作、派单、规划和验收记录
 - [多 AI 当前状态](AI_COLLAB/AI_SYNC.md)
 - [阶段 2 规划](AI_COLLAB/PLAN_STAGE_02.md)
 - [阶段 1 验收](AI_COLLAB/ACCEPTANCE/STAGE_01.md)
-- [阶段 2 验收](AI_COLLAB/ACCEPTANCE/STAGE_02.md)
+- [阶段 2 验收](AI_COLLAB/ACCEPTANCE/STAGE_02.md)`r`n- [阶段 3 验收](AI_COLLAB/ACCEPTANCE/STAGE_03.md)`r`n- [阶段 4 正式融合规划](AI_COLLAB/PLAN_STAGE_04.md)
 
 ## 当前底盘基线
 
@@ -90,4 +90,5 @@ PID 输出和积分必须限幅
 发射必须有独立互锁
 目标丢失必须禁止发射
 ```
+
 

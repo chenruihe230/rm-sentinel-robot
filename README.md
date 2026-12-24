@@ -39,6 +39,14 @@ breathing/          STM32 CubeMX、HAL、Keil 工程
 AI_COLLAB/          多 AI 协作、派单、规划和验收记录
 ```
 
+## 云台/视觉沙盒备份
+
+- [云台/视觉独立沙盒工程](gimbal_bench/README.md)
+- [云台硬件与实测记录](gimbal_bench/实测记录.md)
+- [云台工程 CubeMX 配置](gimbal_bench/gimbal_bench.ioc)
+
+该目录保存第二块 F407VET6 上的二维云台与 MaixCAM 视觉沙盒工程，用于正式融合前备份和追溯。
+
 ## 重要文档
 
 - [总工程总览](breathing/docs/PROJECT_OVERVIEW.md)
@@ -82,3 +90,4 @@ PID 输出和积分必须限幅
 发射必须有独立互锁
 目标丢失必须禁止发射
 ```
+

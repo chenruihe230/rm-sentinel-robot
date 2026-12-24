@@ -24,6 +24,12 @@ AI_COLLAB\
 ├── REVIEW_STAGE_03_PLAN_V2.md         ← 阶段 3 规划审单意见 V2（1 真 bug + 2 说清项）
 ├── REVIEW_STAGE_04_PLAN.md            ← 阶段 4 规划审单（状态越权 + 2 处技术空白）
 ├── GIMBAL_HARDWARE_FACTS.md           ← 阶段 4 云台硬件事实（WHEELTEC 步进云台，源码查证）
+├── GIMBAL_BENCH_TEST.md               ← 云台单线熟悉清单（人类台架测试，不碰工程）
+├── GIMBAL_BENCH_PROJECT_PLAN.md       ← 云台独立工程方案（第二块 F407，隔离沙盒 + 融合路径）
+├── GIMBAL_HANDOFF.md                  ← ★ 云台专项接手包（给新对话整段粘贴）
+├── GIMBAL_PIN_PLAN.md                 ← ⛔ 已作废（旧假设：智能云台+7B串口）
+├── GIMBAL_PIN_PLAN_V2.md              ← ★ 有效：按实物重写（D36A + GPIO 发脉冲）
+├── VISION_MAIXCAM_INTERFACE.md        ← 视觉 MaixCAM Pro 接口（USART3 PC10/11，融合预留）
 ├── AI_SYNC.md                         ← 所有 AI 共用的状态同步板（第一入口）
 ├── AI_WORKLOG_WORKBUDDY.md            ← WorkBuddy 自己的工作流水
 ├── CHANGELOG.md                       ← 代码/文档改动历史（追加式）

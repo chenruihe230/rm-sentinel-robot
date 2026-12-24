@@ -262,7 +262,12 @@
 | 4-移交 | Codex 总览与阶段 4 规划 | Codex 接 MiMo | Codex | ✅ **已回执**：总览更新质量高、三项遗留处置认同；WorkBuddy 审单 `REVIEW_STAGE_04_PLAN.md`（状态越权已直接修正 + 2 处技术空白待 Codex 补） |
 | 4-规划补 | 阶段 4 两处空白 | Codex 补 / 人类选 | ✅ **已查证+已拍板** | 硬件事实 `GIMBAL_HARDWARE_FACTS.md`：WHEELTEC 步进云台自带 STM32F103+D36A，UART 7B 角度帧（0x7B...XOR...0x7D，128000bps），不是裸步进。**人类 21:26 拍板：USART6(PC6/PC7) 独立链路 + 带编码器版**。PC6/PC7 已核对空闲；重生成后需重新 Add **11 个**手动 .c；编码器角度读取协议待现场确认（不许猜） |
 | 4-启动 | 阶段 4 二维云台启动 | 人类批准 | 人类 | ✅ **人类 11-22 21:37 批准启动**；规划 V2 审单通过 |
-| 4-S4-01 | **S4-01 硬件现场确认 + USART6 架构变更**（人类主导，Argon 出指南/核对） | WorkBuddy 出派单 / 人类 + Argon | 未认领 | ✅ **已出派单+已按 Argon 查证修订**（`S4_01_HW_CONFIRM.md`）：原编码器 10 问已查明"无串口协议"→改为**编码器 6 芯线接线确认 + 两轴定时器/引脚盘点**；含安全归零角/供电/CubeMX/11个.c；待发 |
+| 4-台架熟悉 | **云台单线熟悉（先做）**：不接 F407，USB-TTL 直连云台，发 7B 帧测方向/供电/编码器线/回传探测 | WorkBuddy 出清单 / 人类动手 | 人类 | ✅ **已出清单**（`GIMBAL_BENCH_TEST.md`，8 个验算帧 + 4 张记录表）；先跑这个 |
+| 4-沙盒工程 | **云台独立工程**（用户 22:08 决策）：第二块同型号 F407，新建 `D:\stm32\stm32f4\gimbal_bench\`，与 breathing 完全隔离 | WorkBuddy 出方案 / 人类建工程 | 未认领 | ✅ **已出方案**（`GIMBAL_BENCH_PROJECT_PLAN.md`）：沙盒 TIM1~5 全空闲；三阶段路线 + 融合路径；待台架熟悉结果后开工 |
+| 4-交接 | 用户单开对话专搞云台+视觉，调通后回来一次性合并 | WorkBuddy 出接手包 | ✅ 已完成 | `GIMBAL_HANDOFF.md`（已标过期）；实物推翻 7B 假设，见 `GIMBAL_PIN_PLAN_V2.md` |
+| 4-视觉 | **MaixCAM Pro 接口**（用户 12-05 19:06 定） | WorkBuddy 查证出方案 | ✅ 已完成 | `VISION_MAIXCAM_INTERFACE.md`：UART 115200 8N1、IO12(RX)/IO13(TX)、主工程用 **USART3 PC10/PC11**（空闲，融合不改脚）；建议跟随逻辑放 STM32 侧；沙盒调通+融合分两步 |
+| 4-引脚 | 沙盒引脚配置 | WorkBuddy 查证出方案 | ✅ 已重写 V2 | **12-05 18:47 实物推翻旧假设**：无 C12H、无 7B 串口，F407 GPIO 直发 STEP/DIR/EN。旧 `GIMBAL_PIN_PLAN.md` 已作废（TIM9/TIM12 无编码器模式、时钟 HSE 误写、7B 协议不成立）。**新方案 `GIMBAL_PIN_PLAN_V2.md`**：Yaw STEP/DIR/EN=PA2/PA3/PA4、Pitch=PC0/PC1/PC2（避开 PA0/PA1=主工程 M3 编码器）、TIM6/TIM7 中断发脉冲、编码器只能用 TIM1~5/TIM8 故建议全开环 |
+| 4-S4-01 | **S4-01 硬件现场确认 + USART6 架构变更**（人类主导，Argon 出指南/核对） | WorkBuddy 出派单 / 人类 + Argon | 未认领 | ✅ 派单已按 Argon 查证修订（`S4_01_HW_CONFIRM.md`）；**待台架熟悉结果出来后决定基础级/增强级路径再发** |
 | 4-执行模型 | 阶段 4 实现（安全关键 + 多文件架构变更） | Argon 跑 / 人类操作 CubeMX | — | USART6 CubeMX 由人类亲手操作，模型不得改 .ioc；重生成后重新 Add 11 个 .c |
 | 3-决策-超时 | 无线超时线方案 | 反重力评估 → WorkBuddy 核对 → 人类裁定 | 人类 ✅ | **裁定 400 ms**（11-22 16:42）：采纳反重力评估——上位机已零等待收发、RTT 是物理下限（C 无效），B 牺牲距离；400ms 留 2.28× 余量，未来切有线只改一个宏。WorkBuddy 原倾向 350ms，核算后与 400ms 制动仅差 4~5cm，故采纳 400。**待出改单（Argon 跑）** |
 | 2-遗留-通信 | 基础/完整通信（原 S2-06）归属未定 | 待阶段末 Codex 规划 | 未认领 | 肯定不是阶段 2；不预设阶段 3 |

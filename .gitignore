@@ -29,3 +29,6 @@ breathing/build/
 __pycache__/
 *.pyc
 
+
+gimbal_bench/dist/
+

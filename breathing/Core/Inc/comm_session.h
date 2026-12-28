@@ -32,6 +32,7 @@ extern uint16_t commTimeoutCount;
 extern uint8_t  commLastSeq;
 extern uint8_t  commLinkActive;
 extern uint8_t  commTimedOutFlag;
+extern volatile uint8_t commEmergencyStopFlag;
 
 void Comm_Session_Init(void);
 void Comm_Session_Update1ms(void);

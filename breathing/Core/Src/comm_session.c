@@ -13,6 +13,7 @@ uint16_t commTimeoutCount = 0U;
 uint8_t  commLastSeq = 0U;
 uint8_t  commLinkActive = 0U;
 uint8_t  commTimedOutFlag = 0U;
+volatile uint8_t commEmergencyStopFlag = 0U;
 
 static uint8_t  s_has_seq = 0U;
 static uint8_t  s_cached_tlm_payload[COMM_LEN_TELEMETRY];
@@ -86,6 +87,7 @@ static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
     if (rx->type == COMM_TYPE_CMD_STOP)
     {
         /* 重复序号下 CMD_STOP 仍必须执行，安全优先（ForceStop 内含 Comm_Action_Abort） */
+        commEmergencyStopFlag = 1U;
         Comm_Action_Abort();
         Chassis_ForceStop();
         return;
@@ -115,6 +117,7 @@ static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
             {
                 float vx_mps = (float)cmd_vel.vx_mmps / COMM_VEL_MMPS_PER_MPS;
                 float omega_rads = (float)cmd_vel.omega_mradps / COMM_OMEGA_MRADPS_PER_RADS;
+                commEmergencyStopFlag = 0U;
                 Chassis_SetVelocity(vx_mps, omega_rads);
             }
             break;
@@ -126,6 +129,7 @@ static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
             if (Comm_UnpackCmdMode(rx->data, rx->data_len, &cmd_mode) != 0U)
             {
                 /* S3-02 约定：CMD_MODE 只写 chassisYawFusionMode(0/1)，绝不碰 chassisHeadingMode */
+                commEmergencyStopFlag = 0U;
                 chassisYawFusionMode = (cmd_mode.fusion_mode != 0U) ? 1U : 0U;
             }
             break;
@@ -136,6 +140,10 @@ static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
             Comm_CmdAction_t cmd_act;
             if (Comm_UnpackCmdAction(rx->data, rx->data_len, &cmd_act) != 0U)
             {
+                if (cmd_act.action_id != COMM_ACTION_STOP)
+                {
+                    commEmergencyStopFlag = 0U;
+                }
                 Comm_Action_Start(cmd_act.action_id, cmd_act.param);
             }
             break;
@@ -153,6 +161,7 @@ void Comm_Session_Init(void)
     commLastSeq = 0U;
     commLinkActive = 0U;
     commTimedOutFlag = 0U;
+    commEmergencyStopFlag = 0U;
     s_has_seq = 0U;
     s_has_cached_tlm = 0U;
 

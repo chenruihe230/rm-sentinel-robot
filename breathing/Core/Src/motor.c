@@ -28,7 +28,7 @@ Motor_HandleTypeDef motors[MOTOR_COUNT] =
     }
 };
 
-static int16_t Motor_ClampPercent(int16_t percent)
+static int16_t Motor_ClampPercent(int16_t percent)//起到限幅作用
 {
     if (percent > 100)
     {
@@ -69,7 +69,7 @@ void Motor_Disable(Motor_HandleTypeDef *motor)
 
 void Motor_SetOutput(Motor_HandleTypeDef *motor, int16_t percent)
 {
-    percent = Motor_ClampPercent(percent);
+    percent = Motor_ClampPercent(percent);//先进行限幅
     motor->output_percent = percent;
 
     if (percent == 0)

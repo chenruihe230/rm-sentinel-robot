@@ -82,13 +82,19 @@ void OLED_Fill(void)
     memset(OLED_GRAM, 0xFF, sizeof(OLED_GRAM));
 }
 
+void OLED_RefreshPage(uint8_t page)
+{
+    if (page >= 8U) return;
+    OLED_WriteCmd((uint8_t)(0xB0U + page));
+    OLED_WriteCmd(0x00U);
+    OLED_WriteCmd(0x10U);
+    OLED_WriteData(OLED_GRAM[page], OLED_WIDTH);
+}
+
 void OLED_Refresh(void)
 {
     for (uint8_t page = 0; page < 8; page++) {
-        OLED_WriteCmd(0xB0 + page);     /* ??? 0~7        */
-        OLED_WriteCmd(0x00);            /* ???? 4 ?     */
-        OLED_WriteCmd(0x10);            /* ???? 4 ?     */
-        OLED_WriteData(OLED_GRAM[page], OLED_WIDTH);
+        OLED_RefreshPage(page);
     }
 }
 

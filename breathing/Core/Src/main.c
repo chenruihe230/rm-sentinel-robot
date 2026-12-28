@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "dma.h"
 #include "i2c.h"
 #include "tim.h"
 #include "usart.h"
@@ -28,6 +29,11 @@
 #include "oled.h"
 #include "motor.h"
 #include "control.h"
+#include "comm_session.h"
+#include "gimbal.h"
+#include "vision.h"
+#include "follow.h"
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -37,7 +43,11 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-/* 电机控制参数已移�? control.c（中断里跑）。这里只�? OLED 显示相关�? */
+/* F04 Step 3：双轴视觉跟随 + 帧同步错峰分页 OLED + 全车满载联合回归 */
+#define OLED_AUTO_SWITCH_MS      3000U
+#define OLED_REDRAW_IDLE_MS      100U
+#define OLED_REDRAW_MOVING_MS    150U
+#define OLED_PAGE_FALLBACK_MS    35U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -48,7 +58,18 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-static uint32_t motorDisplayTick = 0;
+volatile int16_t  yaw_cnt         = 0;                 /* TIM8 Yaw 16 位有符号计数（严禁改无符号强转） */
+volatile uint8_t  oledAutoSwitch  = 1U;                /* 1=每 3s 自动在底盘页/视觉云台页切换；0=锁定当前页 */
+volatile uint8_t  oledCurrentPage = OLED_PAGE_CHASSIS; /* 0=底盘页，1=视觉+云台页（Watch 可随时切页） */
+
+/* F03 视觉与安全停位观测入口（不开启任何跟随闭环） */
+volatile uint16_t vision_fps      = 0U;
+volatile uint32_t vision_err      = 0U;
+volatile uint32_t vision_uart_err = 0U;
+volatile uint8_t  vision_state    = 0U;
+volatile uint8_t  gimbalSafeStopReq = 0U;
+
+static char s_oled_buf[32];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -59,7 +80,147 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static void FormatDeg1(char *out, float deg)
+{
+  int32_t val10;
+  char    sign;
 
+  if (deg >= 0.0f)
+  {
+    sign  = '+';
+    val10 = (int32_t)(deg * 10.0f + 0.5f);
+  }
+  else
+  {
+    sign  = '-';
+    val10 = (int32_t)(-deg * 10.0f + 0.5f);
+  }
+  sprintf(out, "%c%ld.%ld", sign, (long)(val10 / 10), (long)(val10 % 10));
+}
+
+static const char *GimbalStateShort(Gimbal_State_t st)
+{
+  if (st == GIMBAL_OK)
+  {
+    return "OK";
+  }
+  if (st == GIMBAL_MOVING)
+  {
+    return "MOV";
+  }
+  return "LOST";
+}
+
+static const char *FollowBannerShort(void)
+{
+  const Follow_Info_t *fi;
+  Follow_State_t fst;
+
+  if (commTimedOutFlag != 0U)
+  {
+    return "COMMTO";
+  }
+  if (commEmergencyStopFlag != 0U)
+  {
+    return "ESTOP ";
+  }
+
+  fi  = Follow_GetInfo();
+  fst = fi->state;
+  if (fi->pitch_inhibited != 0U)
+  {
+    return "P_INH ";
+  }
+  if (fst == FOLLOW_STATE_FOLLOW)
+  {
+    return "FLW   ";
+  }
+  if (fst == FOLLOW_STATE_HOLD)
+  {
+    return "HOLD  ";
+  }
+  if (fst == FOLLOW_STATE_NO_TGT)
+  {
+    return "NO_TGT";
+  }
+  if (fst == FOLLOW_STATE_SAFE_HOLD)
+  {
+    return "ESTOP ";
+  }
+  return "TIMOUT";
+}
+
+/* 底盘页绘制（仅写显存 OLED_GRAM，耗时 <0.2ms；布局与融合前主工程完全一致） */
+static void OLED_DrawChassisPage(void)
+{
+  uint32_t i;
+
+  OLED_Clear();
+  for (i = 0U; i < MOTOR_COUNT; i++)
+  {
+    uint8_t y = (uint8_t)(i * 16U);
+    OLED_ShowString(0, y, (i == 0U) ? "M1" :
+                          (i == 1U) ? "M2" :
+                          (i == 2U) ? "M3" : "M4",
+                    OLED_SIZE_8, OLED_MODE_NORMAL);
+
+    if (Control_IsTestMode())
+    {
+      OLED_ShowSignedNum(20, y, Control_GetTotalCount(i), 8, OLED_SIZE_8);
+    }
+    else
+    {
+      OLED_ShowFloat(18, y, Control_GetSpeedRpm(i), 4, 1, OLED_SIZE_8);
+      OLED_ShowString(62, y, "RPM", OLED_SIZE_8, OLED_MODE_NORMAL);
+      OLED_ShowSignedNum(84, y, Control_GetOutputPercent(i), 4, OLED_SIZE_8);
+      OLED_ShowString(108, y, "%", OLED_SIZE_8, OLED_MODE_NORMAL);
+    }
+  }
+}
+
+/* F04 视觉跟随 + 云台状态页绘制（仅写显存 OLED_GRAM，耗时 <0.2ms；分页刷屏仍走 OLED_RefreshPage） */
+static void OLED_DrawVisionGimbalPage(void)
+{
+  const Vision_Data_t *vd = Vision_GetData();
+  char yt[10], yc[10], pt[10], pc[10];
+  unsigned long err_show;
+  unsigned long uerr_show;
+
+  FormatDeg1(yt, Gimbal_Yaw_GetTargetDeg());
+  FormatDeg1(yc, Gimbal_Yaw_GetCurrDeg());
+  FormatDeg1(pt, Gimbal_Pitch_GetTargetDeg());
+  FormatDeg1(pc, Gimbal_Pitch_GetCurrDeg());
+
+  err_show  = (vd->err_cnt > 999UL) ? 999UL : (unsigned long)vd->err_cnt;
+  uerr_show = (vd->uart_err_cnt > 99UL) ? 99UL : (unsigned long)vd->uart_err_cnt;
+
+  OLED_Clear();
+
+  sprintf(s_oled_buf, "F05 %s %s",
+          FollowBannerShort(),
+          (commTimedOutFlag != 0U) ? "C:TO" : ((commLinkActive != 0U) ? "C:OK" : "P1"));
+  OLED_ShowString(0, 0, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
+
+  sprintf(s_oled_buf, "CX:%3u CY:%3u F:%2u",
+          (unsigned int)vd->cx,
+          (unsigned int)vd->cy,
+          (unsigned int)((vd->fps > 99U) ? 99U : vd->fps));
+  OLED_ShowString(0, 13, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
+
+  sprintf(s_oled_buf, "A:%5u E:%3lu U:%2lu",
+          (unsigned int)vd->area,
+          err_show,
+          uerr_show);
+  OLED_ShowString(0, 26, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
+
+  sprintf(s_oled_buf, "Y:%s/%s %s",
+          yt, yc, GimbalStateShort(Gimbal_Yaw_GetState()));
+  OLED_ShowString(0, 39, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
+
+  sprintf(s_oled_buf, "P:%s/%s %s",
+          pt, pc, GimbalStateShort(Gimbal_Pitch_GetState()));
+  OLED_ShowString(0, 52, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
+}
 /* USER CODE END 0 */
 
 /**
@@ -70,7 +231,12 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  uint32_t last_redraw_ms   = 0U;
+  uint32_t last_page_tx_ms  = 0U;
+  uint32_t last_switch_ms   = 0U;
+  uint8_t  oled_tx_page     = 8U;   /* 0..7=正在分页发送第几页，8=本帧已完成 */
+  uint8_t  prev_page_sel    = OLED_PAGE_CHASSIS;
+  uint8_t  was_moving       = 0U;
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -91,6 +257,7 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_TIM1_Init();
   MX_TIM3_Init();
   MX_I2C1_Init();
@@ -99,14 +266,30 @@ int main(void)
   MX_TIM5_Init();
   MX_I2C2_Init();
   MX_USART1_UART_Init();
+  MX_TIM6_Init();
+  MX_TIM7_Init();
+  MX_TIM8_Init();
+  MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
-  /* 电机控制�? SysTick 中断里的 Control_Update() 驱动，这里只做初始化�? */
+  /* 1. 底盘控制由 SysTick(优先级 3) 的 Control_Update() 每 1ms 驱动，保持原初始化流程不变 */
   Control_Init();
 
-  /* OLED is optional for motor bring-up; do not block motor startup. */
-  OLED_Init();
+  /* 2. 云台双轴初始化：EN1/EN2 常高防 Pitch 下坠，启动 TIM8 编码器，上电 0°/水平中位静止不动 */
+  Gimbal_Init();
+  HAL_TIM_Encoder_Start(&htim8, TIM_CHANNEL_ALL);
+  Gimbal_Yaw_ZeroInit();
+  Gimbal_Pitch_ZeroInit();
 
-  motorDisplayTick = HAL_GetTick();
+  /* 3. 视觉链路与双轴视觉跟随初始化（USART3 四条加固 + 竖屏 90° 映射 + 急停/超时联动） */
+  Vision_Init();
+  Follow_Init();
+
+  /* 4. 初始化 OLED（主循环内禁用全屏 OLED_Refresh，统一改用 ~3ms 分页刷新 OLED_RefreshPage） */
+  OLED_Init();
+  last_redraw_ms  = HAL_GetTick();
+  last_page_tx_ms = last_redraw_ms;
+  last_switch_ms  = last_redraw_ms;
+  prev_page_sel   = oledCurrentPage;
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -116,38 +299,103 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    uint32_t currentTick = HAL_GetTick();
+    uint32_t now_ms    = HAL_GetTick();
+    uint32_t prev_fcnt = Vision_GetData()->frame_cnt;
+    uint8_t  got_frame;
+    uint8_t  safety_hold;
+    uint8_t  is_moving;
+    const Vision_Data_t *vd;
 
-    /* 电机控制已在 SysTick 中断里跑，主循环只负责刷 OLED�? */
-    if ((currentTick - motorDisplayTick) >= 100U)
+    /* 1. 刷新 TIM8 16 位有符号计数观测值（严禁改回无符号强转） */
+    yaw_cnt = (int16_t)(uint16_t)__HAL_TIM_GET_COUNTER(&htim8);
+
+    /* 2. 视觉非阻塞解析与状态更新 */
+    Vision_Update();
+    vd              = Vision_GetData();
+    got_frame       = (vd->frame_cnt != prev_fcnt) ? 1U : 0U;
+    vision_fps      = vd->fps;
+    vision_err      = vd->err_cnt;
+    vision_uart_err = vd->uart_err_cnt;
+    vision_state    = (uint8_t)vd->state;
+
+    /* 3. 融合安全联动：急停(CMD_STOP) 与 400ms HC-12 超时同时锁停底盘与云台，禁止 Follow 绕过续跟 */
+    if (gimbalSafeStopReq != 0U)
     {
-      motorDisplayTick = currentTick;
+      gimbalSafeStopReq = 0U;
+      Gimbal_SafeHoldCurrent();
+    }
+    safety_hold = ((commTimedOutFlag != 0U) || (commEmergencyStopFlag != 0U)) ? 1U : 0U;
+    Follow_SetSafetyHold(safety_hold);
+    Follow_Update();
 
-      OLED_Clear();
-      for (uint32_t i = 0; i < MOTOR_COUNT; i++)
+    /* 4. 双轴非阻塞闭环更新（TIM6/TIM7 异步并发发脉冲 + 在线流式续帧，EN 常高防 Pitch 下坠） */
+    Gimbal_Yaw_Update();
+    Gimbal_Pitch_Update();
+
+    is_moving = ((Gimbal_Yaw_GetState() == GIMBAL_MOVING) ||
+                 (Gimbal_Pitch_GetState() == GIMBAL_MOVING)) ? 1U : 0U;
+
+    /* 5. B2 双页 UI 自动切页（默认每 3s 切一次；Watch 改 oledAutoSwitch=0 可锁定单页） */
+    if ((oledAutoSwitch != 0U) && ((now_ms - last_switch_ms) >= OLED_AUTO_SWITCH_MS))
+    {
+      last_switch_ms  = now_ms;
+      oledCurrentPage = (oledCurrentPage == (uint8_t)OLED_PAGE_CHASSIS)
+                          ? (uint8_t)OLED_PAGE_GIMBAL
+                          : (uint8_t)OLED_PAGE_CHASSIS;
+    }
+
+    /* 6. 帧同步错峰 + 分页显存准备：仅写内存 (<0.2ms)，绝不在主循环调用全屏 OLED_Refresh() */
+    if (oled_tx_page >= 8U)
+    {
+      uint8_t page_changed = (oledCurrentPage != prev_page_sel) ? 1U : 0U;
+      uint8_t just_stopped = ((was_moving != 0U) && (is_moving == 0U)) ? 1U : 0U;
+      uint8_t need_redraw  = 0U;
+
+      if ((page_changed != 0U) || (just_stopped != 0U))
       {
-        uint8_t y = (uint8_t)(i * 16U);
-        OLED_ShowString(0, y, (i == 0U) ? "M1" :
-                              (i == 1U) ? "M2" :
-                              (i == 2U) ? "M3" : "M4",
-                        OLED_SIZE_8, OLED_MODE_NORMAL);
+        need_redraw = 1U;
+      }
+      else if ((is_moving == 0U) && ((now_ms - last_redraw_ms) >= OLED_REDRAW_IDLE_MS))
+      {
+        need_redraw = 1U;
+      }
+      else if ((is_moving != 0U) &&
+               ((now_ms - last_redraw_ms) >= OLED_REDRAW_MOVING_MS) &&
+               ((got_frame != 0U) || (Gimbal_IsSafeForBlockingIO() != 0U)))
+      {
+        need_redraw = 1U;
+      }
 
-        if (Control_IsTestMode())
+      if (need_redraw != 0U)
+      {
+        last_redraw_ms = now_ms;
+        prev_page_sel  = oledCurrentPage;
+        if (oledCurrentPage == (uint8_t)OLED_PAGE_GIMBAL)
         {
-          /* 编码器测试模式：显示每路累计计数�? */
-          OLED_ShowSignedNum(20, y, Control_GetTotalCount(i), 8, OLED_SIZE_8);
+          OLED_DrawVisionGimbalPage();
         }
         else
         {
-          /* 驱动模式：显�? 100 ms 窗口 RPM�?1 位小数�?�带符号）与输出占空比（%）�?? */
-          OLED_ShowFloat(18, y, Control_GetSpeedRpm(i), 4, 1, OLED_SIZE_8);
-          OLED_ShowString(62, y, "RPM", OLED_SIZE_8, OLED_MODE_NORMAL);
-          OLED_ShowSignedNum(84, y, Control_GetOutputPercent(i), 4, OLED_SIZE_8);
-          OLED_ShowString(108, y, "%", OLED_SIZE_8, OLED_MODE_NORMAL);
+          OLED_DrawChassisPage();
         }
+        oled_tx_page = 0U;
       }
-      OLED_Refresh();
     }
+
+    /* 7. 帧同步分页错峰上屏：每次仅发 1 页 128B (~3ms @400kHz)，绝不抽干 TIM6/7 流式续帧缓冲 */
+    if (oled_tx_page < 8U)
+    {
+      if ((got_frame != 0U) ||
+          (Gimbal_IsSafeForBlockingIO() != 0U) ||
+          ((now_ms - last_page_tx_ms) >= OLED_PAGE_FALLBACK_MS))
+      {
+        OLED_RefreshPage(oled_tx_page);
+        oled_tx_page++;
+        last_page_tx_ms = HAL_GetTick();
+      }
+    }
+
+    was_moving = is_moving;
   }
   /* USER CODE END 3 */
 }
@@ -225,7 +473,7 @@ void Error_Handler(void)
   * @param  line: assert_param error line source number
   * @retval None
   */
-void assert_failed(uint8_t *file, uint32_t line)
+void assert_failed(uint8_t *file, uint8_t *line)
 {
   /* USER CODE BEGIN 6 */
   /* User can add his own implementation to report the file name and line number,

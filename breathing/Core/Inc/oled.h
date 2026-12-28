@@ -45,11 +45,19 @@ extern "C" {
 #define OLED_COLOR_ON     1              /* 点亮像素 */
 #define OLED_COLOR_OFF    0              /* 熄灭像素 */
 
+/* ===================== 双页 UI 页面编号（B2 融合策略） ===================== */
+typedef enum
+{
+  OLED_PAGE_CHASSIS = 0,                  /* 底盘页（四轮 RPM / 占空比，与融合前一致） */
+  OLED_PAGE_GIMBAL  = 1                   /* 云台页（双轴目标/实测角/误差/状态）       */
+} OLED_PageMode_t;
+
 /* ===================== 基础接口 ===================== */
 void OLED_Init(void);                     /* 初始化并清屏                 */
 void OLED_Clear(void);                    /* 清空缓冲区（全黑）           */
 void OLED_Fill(void);                     /* 缓冲区全点亮（全白）         */
-void OLED_Refresh(void);                  /* 把缓冲区刷到屏幕（画完调用） */
+void OLED_Refresh(void);                  /* 兼容旧接口：全屏 8 页一次性刷新（主循环禁用） */
+void OLED_RefreshPage(uint8_t page);      /* 分页刷新：每次仅刷 1 页 128B (~3ms @400kHz)  */
 void OLED_DisplayOn(void);                /* 打开显示                     */
 void OLED_DisplayOff(void);               /* 关闭显示                     */
 

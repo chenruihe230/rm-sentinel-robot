@@ -37,8 +37,8 @@ extern "C" {
 #define APPROACH_DEFAULT_KP_YAW         1.35f   /* 转向比例增益 (rad/s per rad) */
 #define APPROACH_DEFAULT_OMEGA_MAX      0.50f   /* 转向角速度工作上限 (= 0.50 rad/s 首版硬护栏) */
 #define APPROACH_DEFAULT_OMEGA_MIN      0.14f   /* 克服地面轮阻最小有效转向角速度 (rad/s) */
-#define APPROACH_DEFAULT_YAW_DEAD_DEG   3.5f    /* 转向进入死区阈值 (deg) */
-#define APPROACH_DEFAULT_YAW_WAKE_DEG   5.5f    /* 转向离开死区滞回阈值 (deg) */
+#define APPROACH_DEFAULT_YAW_DEAD_DEG   6.0f    /* 转向进入死区阈值 (deg)，S6-05 优化（原 3.5f，严格 Wake > Dead） */
+#define APPROACH_DEFAULT_YAW_WAKE_DEG   9.0f    /* 转向离开死区滞回阈值 (deg)，S6-05 优化（原 5.5f，减少轻微晃动微调） */
 #define APPROACH_DEFAULT_YAW_ALIGN_DEG  18.0f   /* 允许前进的最大 Yaw 未对准角 (deg)，未对准 vx=0 */
 #define APPROACH_DEFAULT_YAW_LOSE_DEG   24.0f   /* 前进中退回纯转向对准的滞回角 (deg) */
 

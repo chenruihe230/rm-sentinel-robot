@@ -709,6 +709,9 @@ class FpvCanvasWidget(QWidget):
             "serial_ok": False,
             "rtt_ms": 0.0,
             "hz": 0.0,
+            "drop_cnt": 0,
+            "timeout_cnt": 0,
+            "loss_pct": 0.0,
             "x_m": 0.0,
             "y_m": 0.0,
             "yaw_deg": 0.0,
@@ -717,6 +720,21 @@ class FpvCanvasWidget(QWidget):
             "gear_text": "2档 0.30m/s",
             "keys_text": "待命",
             "act_text": "IDLE",
+            "appr_mode": 1,
+            "appr_mode_name": "GIMBAL_ONLY",
+            "appr_state_name": "IDLE",
+            "appr_fault": 0,
+            "appr_fault_name": "NONE",
+            "appr_yaw_deg": 0.0,
+            "appr_area": 0,
+            "appr_vx": 0.0,
+            "appr_omega": 0.0,
+            "video_lost_alert": False,
+            "est_latency_ms": 0.0,
+            "gimbal_ctrl_src": "AUTO_FOLLOW",
+            "gimbal_man_yaw": 0.0,
+            "gimbal_man_pitch": 0.0,
+            "gimbal_keys_text": "",
         }
 
     def set_frame(self, img: QImage, meta: dict) -> None:
@@ -887,36 +905,39 @@ class FpvCanvasWidget(QWidget):
         meta = self._video_meta
         ch = self._chassis_hud
 
-        # 2) 左上角：图传 FPS / 分辨率 / 旋转镜像状态
+        # 2) 左上角：图传 FPS / 延迟估计 / 分辨率 / 视频丢失告警
         fps_v = meta.get("fps", 0.0)
+        lat_ms = float(ch.get("est_latency_ms", 0.0))
         if transformed is not None:
             res_str = f"{transformed.width()}×{transformed.height()}"
         else:
             res_str = "--×--"
-        mode_tag = "MOCK" if meta.get("is_mock") else ("LIVE" if self._stream_connected else "IDLE")
+        video_lost = bool(ch.get("video_lost_alert", False))
+        mode_tag = "LOST!" if video_lost else ("MOCK" if meta.get("is_mock") else ("LIVE" if self._stream_connected else "IDLE"))
         flip_tag = (
             (" H" if self.flip_h else "") + (" V" if self.flip_v else "")
         ).strip() or "NONE"
-        tl_color = QColor("#10B981") if self._stream_connected else QColor("#94A3B8")
+        tl_color = QColor("#F43F5E") if video_lost else (QColor("#10B981") if self._stream_connected else QColor("#94A3B8"))
+        lat_txt = f"~{lat_ms:.0f}ms" if (self._stream_connected and lat_ms > 0.1) else "--ms"
         self._draw_hud_pill(
             painter,
             hud_rect.left() + margin,
             hud_rect.top() + margin,
             [
-                f"FPV [{mode_tag}] {fps_v:4.1f} FPS",
+                f"FPV [{mode_tag}] {fps_v:4.1f} FPS | LAT {lat_txt}",
                 f"RES {res_str} | ROT {self.rotate_deg}° FLIP:{flip_tag}",
             ],
             tl_color,
             align_right=False,
         )
 
-        # 3) 右上角：HC-12 通信状态与往返 RTT
+        # 3) 右上角：HC-12 通信状态、往返 RTT 与 drop/timeout
         if ch["serial_ok"]:
             tr_lines = [
-                f"HC-12 RTT: {ch['rtt_ms']:.1f} ms",
-                f"LINK: {ch['hz']:.1f} Hz | ONLINE",
+                f"HC-12 RTT: {ch['rtt_ms']:.1f}ms | {ch['hz']:.1f}Hz",
+                f"DROP:{ch['drop_cnt']} TO:{ch['timeout_cnt']} LOSS:{ch['loss_pct']:.1f}%",
             ]
-            tr_color = QColor("#00E5FF")
+            tr_color = QColor("#F43F5E") if ch["loss_pct"] >= 10.0 else QColor("#00E5FF")
         else:
             tr_lines = [
                 "HC-12 RTT: --.- ms",
@@ -948,23 +969,42 @@ class FpvCanvasWidget(QWidget):
             align_right=False,
         )
 
-        # 5) 右下角：当前 WASD 档位与按键状态 / 车端动作状态
-        if ch["wasd_on"]:
+        # 5) 右下角：模式二 0x31 状态/故障优先叠加，其余显示 WASD / 动作状态 + S7-06 云台控制源
+        appr_mode = int(ch.get("appr_mode", 1))
+        appr_fault = int(ch.get("appr_fault", 0))
+        gim_src = str(ch.get("gimbal_ctrl_src", "AUTO_FOLLOW"))
+        gim_y = float(ch.get("gimbal_man_yaw", 0.0))
+        gim_p = float(ch.get("gimbal_man_pitch", 0.0))
+        gim_k = str(ch.get("gimbal_keys_text", ""))
+        if gim_src == "MANUAL_LOOK":
+            gim_line = f"GIM:MANUAL_LOOK Y:{gim_y:+.0f}° P:{gim_p:+.0f}°" + (f" [{gim_k}]" if gim_k else "")
+        else:
+            gim_line = "GIM:AUTO_FOLLOW (YOLO)"
+
+        if appr_mode == 2 or appr_fault != 0:
             br_lines = [
-                f"WASD: {ch['gear_text']}",
-                f"KEYS: [{ch['keys_text']}]",
+                f"M2:{ch['appr_mode_name']} | {ch['appr_state_name']} | F:{ch['appr_fault_name']}",
+                f"YE:{ch['appr_yaw_deg']:+.1f}° A:{ch['appr_area']} vx:{ch['appr_vx']:+.2f} w:{ch['appr_omega']:+.2f}",
+                gim_line,
             ]
-            br_color = QColor("#10B981")
+            br_color = QColor("#F43F5E") if appr_fault != 0 else QColor("#10B981")
+        elif ch["wasd_on"]:
+            br_lines = [
+                f"WASD: {ch['gear_text']} | KEYS: [{ch['keys_text']}]",
+                gim_line,
+            ]
+            br_color = QColor("#A855F7") if gim_src == "MANUAL_LOOK" else QColor("#10B981")
         else:
             br_lines = [
-                f"GEAR: {ch['gear_text']} (WASD关)",
-                f"ACT : {ch['act_text']}",
+                f"MODE: {ch['appr_mode_name']} | ACT: {ch['act_text']} | A:{ch['appr_area']}",
+                gim_line,
             ]
-            br_color = QColor("#FACC15")
+            br_color = QColor("#A855F7") if gim_src == "MANUAL_LOOK" else QColor("#FACC15")
+        br_pill_h = 62 if len(br_lines) >= 3 else pill_h_est
         self._draw_hud_pill(
             painter,
             hud_rect.right() - margin,
-            max(hud_rect.top() + 56, hud_rect.bottom() - margin - pill_h_est),
+            max(hud_rect.top() + 56, hud_rect.bottom() - margin - br_pill_h),
             br_lines,
             br_color,
             align_right=True,
@@ -1006,6 +1046,7 @@ class FpvVideoPanel(QWidget):
 
     sig_log = Signal(str, str)
     sig_view_mode_changed = Signal(str)  # "split" | "focus"
+    sig_stream_state = Signal(bool, str)  # (connected, desc) 供主窗口做视频丢失 >1s 监督
 
     def __init__(self, default_mock: bool = False, snapshot_dir: str = "", parent=None) -> None:
         super().__init__(parent)
@@ -1013,6 +1054,10 @@ class FpvVideoPanel(QWidget):
         self.stream_worker = MjpegStreamWorker(self)
         self._discovery_worker: Optional[StreamDiscoveryWorker] = None
         self._view_mode = "split"
+        self.is_stream_connected: bool = False
+        self.last_frame_mono: float = 0.0
+        self.est_latency_ms: float = 0.0
+        self._prev_frame_mono: float = 0.0
 
         root = QVBoxLayout(self)
         root.setContentsMargins(4, 4, 4, 4)
@@ -1237,9 +1282,19 @@ class FpvVideoPanel(QWidget):
     def _on_worker_frame_ready(self) -> None:
         img, meta = self.stream_worker.take_latest_frame()
         if img is not None and not img.isNull():
+            now_m = time.monotonic()
+            if self._prev_frame_mono > 0.0:
+                dt_ms = (now_m - self._prev_frame_mono) * 1000.0
+                if 5.0 <= dt_ms <= 2000.0:
+                    # 帧间隔 + 编码/传输保守余量 (~35ms) 作为实时端到端延迟参考估计
+                    inst_lat = dt_ms + 35.0
+                    self.est_latency_ms = inst_lat if self.est_latency_ms <= 0.1 else (0.75 * self.est_latency_ms + 0.25 * inst_lat)
+            self._prev_frame_mono = now_m
+            self.last_frame_mono = now_m
             self.canvas.set_frame(img, meta)
 
     def _on_worker_stream_state(self, connected: bool, desc: str) -> None:
+        self.is_stream_connected = connected
         target_str = "MOCK FPV (320×240)" if self.chk_fpv_mock.isChecked() else normalize_stream_url(self.ed_url.text())
         self.canvas.set_stream_status(connected, desc, target_str)
         if connected:
@@ -1250,11 +1305,12 @@ class FpvVideoPanel(QWidget):
         else:
             is_running = self.stream_worker.isRunning()
             self.lbl_stream_badge.setText(f"● {desc}")
-            color = "#F59E0B" if is_running else "#94A3B8"
+            color = "#F43F5E" if is_running else "#94A3B8"
             self.lbl_stream_badge.setStyleSheet(f"color:{color};font-weight:bold;padding:0 4px;")
             if not is_running:
                 self.btn_connect_fpv.setText("▶ 连接图传")
                 self.btn_connect_fpv.setStyleSheet("background-color:#0284C7;color:#FFFFFF;padding:4px 11px;")
+        self.sig_stream_state.emit(connected, desc)
 
     def trigger_snapshot(self, explicit_path: str = "") -> Optional[str]:
         ok, info = self.canvas.save_snapshot(self.snapshot_dir, explicit_path=explicit_path)

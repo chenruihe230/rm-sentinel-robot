@@ -32,7 +32,9 @@ AI_COLLAB\
 ├── README.md                       ← 本文件：索引与阅读顺序
 ├── BRIEF_FOR_CODEX_STAGE_04.md     ← ★ Codex 阶段 4 决策速览卡（已交付，规划见主工程 PLAN_STAGE_04.md）
 ├── BRIEF_FOR_CODEX_STAGE_05.md     ← Codex 阶段 5 移交速览卡（L1~L4 + 三项需求，一页读完）
-├── BRIEF_FOR_CODEX_STAGE_06.md     ← ★ Codex 阶段 6 移交速览卡（阶段 5 收口 10/10 + 后续调优，一页读完）
+├── BRIEF_FOR_CODEX_STAGE_06.md     ← Codex 阶段 6 移交速览卡（阶段 5 收口 10/10 + 后续调优，一页读完）
+├── BRIEF_FOR_CODEX_STAGE_07.md     ← Codex 阶段 7 移交速览卡（阶段 6 收口 11/11 + L8/WiFi FPV，一页读完）
+├── BRIEF_FOR_CODEX_STAGE_08.md     ← ★ Codex 阶段 8 移交速览卡（阶段 7 全部收口 + 0x32 手动看路，一页读完）
 ├── AI_SYNC.md                      ← 状态同步板（第一入口：当前状态/文件锁/广播）
 ├── AI_WORKLOG_WORKBUDDY.md         ← WorkBuddy 工作流水
 ├── CHANGELOG.md                    ← 代码/文档改动历史（追加式）
@@ -59,12 +61,31 @@ AI_COLLAB\
 │       ├── S5_04_VISUAL_APPROACH.md← 派单 S5-04：模式二视觉自主趋近 ✅通过（P2）
 │       ├── S5_05_FAULT_INJECTION.md← 派单 S5-05：安全联动与故障注入压测 ✅通过
 │       └── S5_06_FINAL_REGRESSION.md← 派单 S5-06：全车联合回归与阶段 5 验收 ✅通过（收官单）
+│   └── STAGE_05\
+│       ├── S6_00_BASELINE_BACKUP.md ← 派单 S6-00：基线冻结与批准 ✅通过
+│       ├── S6_01_MAIXCAM_AUTOBOOT.md← 派单 S6-01：MaixCAM 既有自启确认回归 ✅通过
+│       ├── S6_02_BACKLIGHT_YOLO.md  ← 派单 S6-02：L6 逆光数据与 YOLO 重训 ✅通过
+│       ├── S6_03_YAW_WOBBLE.md      ← 派单 S6-03：L7 中心 Yaw 慢摆治理 ✅通过
+│       ├── S6_04_YAW_LIMIT_SPEED.md ← 派单 S6-04：Yaw 限幅/速度分步优化 ✅通过
+│       ├── S6_05_APPROACH_DEADZONE.md←派单 S6-05：模式二死区优化 ✅通过
+│       ├── S6_06_GUARDRAIL_SAFETY.md← 派单 S6-06：硬护栏论证+候选版 ✅通过（0.25/0.65 候选，默认一键回退）
+│       └── S6_07_FINAL_REGRESSION.md← 派单 S6-07：全车联合回归与阶段 6 验收 ✅通过（收官单）
+│   └── STAGE_06\
+│       ├── S7_00_BASELINE_FREEZE.md← 派单 S7-00：基线冻结与批准 ✅通过
+│       ├── S7_01_L8_RETRAIN.md     ← 派单 S7-01：L8 无手静置数据与 YOLO 重训 ✅通过（v4 model_340099）
+│       ├── S7_02_FPV_LINK.md       ← 派单 S7-02：FPV 独立链路/带宽/延迟 ✅通过
+│       ├── S7_03_COEXIST_EMI.md    ← 派单 S7-03：FPV/YOLO/视觉串口共存与 EMI ✅通过
+│       ├── S7_04_HMI_FUSION.md     ← 派单 S7-04：HMI 融合模式二 0x30/0x31 ✅通过
+│       ├── S7_05_FINAL_REGRESSION.md←派单 S7-05：全车联合回归与阶段 7 验收 ✅通过（主线收官）
+│       └── S7_06_GIMBAL_MANUAL_LOOK.md←阶段 7 附单 S7-06：键盘手动云台看路 ✅通过（4/4）
 ├── FUSION_PRECHECK.md              ← ★ 融合前核对清单（B1~B4 阻塞项与整改清单）
 └── ACCEPTANCE\
     ├── STAGE_01.md                 ← 阶段 1 验收记录（✅G01/G02/G03/G03B 全通过）
     ├── STAGE_02.md                 ← 阶段 2 验收记录（✅G04/G05 通过）
     ├── STAGE_03.md                 ← 阶段 3 验收记录（✅阶段 4 带已知限制正式收口）
-    └── STAGE_04.md                 ← 阶段 5 验收记录（✅S5-01~06 全过，阶段 5 正式收口）
+    ├── STAGE_04.md                 ← 阶段 5 验收记录（✅S5-01~06 全过，阶段 5 正式收口）
+    ├── STAGE_05.md                 ← 阶段 6 验收记录（✅S6-00~S6-07 全通过，11/11 正式收口）
+    └── STAGE_06.md                 ← 阶段 7 验收记录（✅主线 11/11 + 附单 4/4，全部收口）
 ```
 
 ## 4. 方案权威文档（不在本目录，去主工程看）
@@ -72,7 +93,10 @@ AI_COLLAB\
 | 文件 | 内容 | 状态 |
 |---|---|---|
 | `breath\AI_COLLAB\GIMBAL_PIN_PLAN_V2.md` | 引脚方案权威版：两轴 6 脚、编码器 TIM8+EXTI、视觉串口、§10.1 视觉整合 | ✅ 有效 |
-| `breath\AI_COLLAB\PLAN_STAGE_05.md` | 阶段 5 正式规划：P0 YOLO / P1 OLED / P2 趋近，S5-01~06 与门禁 | ✅ 有效（待批准启动） |
+| `breath\AI_COLLAB\PLAN_STAGE_06.md` | 阶段 6 正式规划：阶段 5 总览验收 + S6-00~07 门禁与验收总表 | ✅ 已执行收口 |
+| `breath\AI_COLLAB\PLAN_STAGE_07.md` | 阶段 7 正式规划：P0 L8 / P1 FPV 共存与 HMI / P2 卷尺量化，S7-00~05 门禁与三链隔离 | ✅ 有效（已批准启动） |
+| `breath\AI_COLLAB\S6_06_GUARDRAIL_SAFETY_CASE.md` | S6-06 硬护栏 9 项安全论证与 5 条强制安全条件 | ✅ 有效（W2 单独批准 + W3 通过 + 人类二次确认） |
+| `breath\AI_COLLAB\PLAN_STAGE_05.md` | 阶段 5 正式规划：P0 YOLO / P1 OLED / P2 趋近，S5-01~06 与门禁 | ✅ 已执行收口 |
 | `breath\AI_COLLAB\PLAN_STAGE_04.md` | 阶段 4 正式融合规划：B1/B2/B3 拍板与 Step 0~3 | ✅ 已执行收口 |
 | `breath\AI_COLLAB\VISION_MAIXCAM_INTERFACE.md` | MaixCAM Pro 接口：硬件、接线、协议、§8/§9 定夺 | ✅ 有效 |
 | `breath\AI_COLLAB\GIMBAL_HARDWARE_FACTS.md` | 硬件参数部分有效；核心结论部分已作废 | ⚠️ 部分 |

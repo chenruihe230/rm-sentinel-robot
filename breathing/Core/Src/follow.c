@@ -27,6 +27,19 @@ static uint8_t       s_pitch_up_streak  = 0;
 static float         s_pitch_up_ref_dy  = 0.0f;
 static uint8_t       s_pitch_inhibited  = 0;
 
+/* S7-06 键盘手动云台看路状态（PRIMASK 临界区跨 SysTick/主循环无锁提交，Gimbal_* 仅在主循环调用） */
+static volatile uint8_t s_manual_mode        = 0U;   /* 0=上电默认 YOLO 自动跟随，1=手动看路暂停视觉计算 */
+static volatile uint8_t s_manual_need_init   = 0U;   /* 1=首次 op=1 需用当前云台角初始化手动基准 */
+static volatile uint8_t s_manual_req_exit    = 0U;   /* 1=挂起退出手动看路请求 */
+static volatile uint8_t s_manual_req_abs     = 0U;   /* 1=挂起绝对角度/回中请求 */
+static volatile uint8_t s_manual_req_delta   = 0U;   /* 1=挂起相对增角微调请求 */
+static volatile float   s_manual_abs_yaw     = 0.0f;
+static volatile float   s_manual_abs_pitch   = 0.0f;
+static volatile float   s_manual_delta_yaw   = 0.0f;
+static volatile float   s_manual_delta_pitch = 0.0f;
+static float            s_manual_target_yaw  = 0.0f; /* 主循环维护的当前手动目标角 (钳位 ±60°) */
+static float            s_manual_target_pitch = 0.0f;/* 主循环维护的当前手动目标角 (钳位 ±45°) */
+
 /* 内部辅助：浮点限幅与绝对值 */
 static float Follow_ClampF(float val, float min_v, float max_v)
 {
@@ -180,13 +193,143 @@ static uint8_t Follow_UpdateAxis(float err_px,
 /* ===================== 外部接口实现 ===================== */
 void Follow_Init(void)
 {
-  s_follow_info.dx    = 0;
-  s_follow_info.dy    = 0;
-  s_follow_info.state = FOLLOW_STATE_TIMEOUT;
-  s_last_frame_cnt    = 0;
-  s_was_tracking      = 0;
-  s_safety_hold       = 0;
+  s_follow_info.dx      = 0;
+  s_follow_info.dy      = 0;
+  s_follow_info.state   = FOLLOW_STATE_TIMEOUT;
+  s_last_frame_cnt      = 0;
+  s_was_tracking        = 0;
+  s_safety_hold         = 0;
+  s_manual_mode         = 0U;
+  s_manual_need_init    = 0U;
+  s_manual_req_exit     = 0U;
+  s_manual_req_abs      = 0U;
+  s_manual_req_delta    = 0U;
+  s_manual_abs_yaw      = 0.0f;
+  s_manual_abs_pitch    = 0.0f;
+  s_manual_delta_yaw    = 0.0f;
+  s_manual_delta_pitch  = 0.0f;
+  s_manual_target_yaw   = 0.0f;
+  s_manual_target_pitch = 0.0f;
   Follow_ResetFilters();
+}
+
+/* S7-06：丢弃尚未消费的手动看路指令（急停/超时/锁存安全优先时调用） */
+static void Follow_DiscardPendingManualCmds(void)
+{
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  s_manual_req_abs     = 0U;
+  s_manual_req_delta   = 0U;
+  s_manual_delta_yaw   = 0.0f;
+  s_manual_delta_pitch = 0.0f;
+  if (primask == 0U)
+  {
+    __enable_irq();
+  }
+}
+
+/* S7-06：ISR-safe 提交键盘手动云台看路指令（实际 Gimbal_*_SetTargetDeg 仅在主循环执行，零竞态） */
+uint8_t Follow_SetManualTarget(uint8_t op, float yaw_deg, float pitch_deg)
+{
+  uint32_t primask;
+
+  if (((yaw_deg - yaw_deg) != 0.0f) || ((pitch_deg - pitch_deg) != 0.0f))
+  {
+    return 0U;
+  }
+  if (s_safety_hold != 0U)
+  {
+    return 0U;
+  }
+  if ((Gimbal_Yaw_GetState() == GIMBAL_LOST) ||
+      (Gimbal_Pitch_GetState() == GIMBAL_LOST))
+  {
+    return 0U;
+  }
+
+  primask = __get_PRIMASK();
+  __disable_irq();
+  if (op == 0U)
+  {
+    /* op=0：退出手动看路，平滑切回 YOLO 视觉自动跟随 */
+    s_manual_mode        = 0U;
+    s_manual_need_init   = 0U;
+    s_manual_req_abs     = 0U;
+    s_manual_req_delta   = 0U;
+    s_manual_delta_yaw   = 0.0f;
+    s_manual_delta_pitch = 0.0f;
+    s_manual_req_exit    = 1U;
+  }
+  else if (op == 1U)
+  {
+    /* op=1：相对增角微调（以当前手动目标为基准；刚切入时由主循环用当前角初始化并钳位） */
+    if (s_manual_mode == 0U)
+    {
+      s_manual_mode        = 1U;
+      s_manual_need_init   = 1U;
+      s_manual_delta_yaw   = 0.0f;
+      s_manual_delta_pitch = 0.0f;
+    }
+    s_manual_req_exit    = 0U;
+    s_manual_delta_yaw   = Follow_ClampF(s_manual_delta_yaw + yaw_deg,
+                                         -(2.0f * FOLLOW_MAX_YAW_DEG),
+                                         (2.0f * FOLLOW_MAX_YAW_DEG));
+    s_manual_delta_pitch = Follow_ClampF(s_manual_delta_pitch + pitch_deg,
+                                         -(2.0f * FOLLOW_MAX_PITCH_DEG),
+                                         (2.0f * FOLLOW_MAX_PITCH_DEG));
+    s_manual_req_delta   = 1U;
+  }
+  else if (op == 2U)
+  {
+    /* op=2：绝对角度 / 一键回中位 (0°,0°)，严格钳位在跟随层软限幅 ±60°/±45° 内 */
+    s_manual_mode        = 1U;
+    s_manual_need_init   = 0U;
+    s_manual_req_exit    = 0U;
+    s_manual_req_delta   = 0U;
+    s_manual_delta_yaw   = 0.0f;
+    s_manual_delta_pitch = 0.0f;
+    s_manual_abs_yaw     = Follow_ClampF(yaw_deg,   -FOLLOW_MAX_YAW_DEG,   FOLLOW_MAX_YAW_DEG);
+    s_manual_abs_pitch   = Follow_ClampF(pitch_deg, -FOLLOW_MAX_PITCH_DEG, FOLLOW_MAX_PITCH_DEG);
+    s_manual_req_abs     = 1U;
+  }
+  else
+  {
+    if (primask == 0U)
+    {
+      __enable_irq();
+    }
+    return 0U;
+  }
+  if (primask == 0U)
+  {
+    __enable_irq();
+  }
+  return 1U;
+}
+
+void Follow_ExitManualLook(void)
+{
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  if (s_manual_mode != 0U)
+  {
+    s_manual_mode        = 0U;
+    s_manual_need_init   = 0U;
+    s_manual_req_abs     = 0U;
+    s_manual_req_delta   = 0U;
+    s_manual_delta_yaw   = 0.0f;
+    s_manual_delta_pitch = 0.0f;
+    s_manual_req_exit    = 1U;
+  }
+  if (primask == 0U)
+  {
+    __enable_irq();
+  }
+}
+
+uint8_t Follow_IsManualLook(void)
+{
+  return s_manual_mode;
 }
 
 /* F04 融合独有安全联动：CMD_STOP 急停或 400ms HC-12 超时 -> 立即锁停云台，绝不绕过 SafeHoldCurrent 续跟 */
@@ -196,6 +339,7 @@ void Follow_SetSafetyHold(uint8_t hold)
 
   if (req != 0U)
   {
+    Follow_DiscardPendingManualCmds();
     if (s_safety_hold == 0U)
     {
       s_safety_hold       = 1U;
@@ -215,6 +359,10 @@ void Follow_SetSafetyHold(uint8_t hold)
       /* 恢复遥控解除急停/超时：重置滤波并对齐当前帧号，等下一帧新视觉平滑续跟，绝不猛甩 */
       s_safety_hold    = 0U;
       s_was_tracking   = 0U;
+      if (s_manual_mode != 0U)
+      {
+        s_manual_need_init = 1U;
+      }
       Follow_ResetFilters();
       s_last_frame_cnt = Vision_GetData()->frame_cnt;
     }
@@ -233,14 +381,96 @@ void Follow_Update(void)
   float   ddy;
   uint8_t moved_y;
   uint8_t moved_p;
+  uint8_t manual_mode;
+  uint8_t req_exit;
+  uint8_t req_abs;
+  uint8_t req_delta;
+  uint8_t need_init;
+  float   abs_yaw;
+  float   abs_pitch;
+  float   delta_yaw;
+  float   delta_pitch;
+  uint32_t primask;
 
   /* 0. 融合最高优先级安全红线：急停(CMD_STOP) 或 400ms 超时期间禁止下发任何新目标 */
   if (s_safety_hold != 0U)
   {
+    Follow_DiscardPendingManualCmds();
     s_last_frame_cnt    = v->frame_cnt;
     s_follow_info.dx    = 0;
     s_follow_info.dy    = 0;
     s_follow_info.state = FOLLOW_STATE_SAFE_HOLD;
+    return;
+  }
+
+  /* 0.5 S7-06 键盘手动云台看路消费（原子取出挂起指令，仅在主循环单线程下发 Gimbal，软限幅 ±60°/±45°） */
+  primask = __get_PRIMASK();
+  __disable_irq();
+  manual_mode          = s_manual_mode;
+  req_exit             = s_manual_req_exit;
+  req_abs              = s_manual_req_abs;
+  req_delta            = s_manual_req_delta;
+  need_init            = s_manual_need_init;
+  abs_yaw              = s_manual_abs_yaw;
+  abs_pitch            = s_manual_abs_pitch;
+  delta_yaw            = s_manual_delta_yaw;
+  delta_pitch          = s_manual_delta_pitch;
+  s_manual_req_exit    = 0U;
+  s_manual_req_abs     = 0U;
+  s_manual_req_delta   = 0U;
+  s_manual_delta_yaw   = 0.0f;
+  s_manual_delta_pitch = 0.0f;
+  if ((req_abs != 0U) || (req_delta != 0U))
+  {
+    s_manual_need_init = 0U;
+  }
+  if (primask == 0U)
+  {
+    __enable_irq();
+  }
+
+  if (req_exit != 0U)
+  {
+    /* 从手动看路切回 YOLO 自动跟随：重置滤波器并对齐当前帧号，平滑续跟绝不猛甩 */
+    s_was_tracking   = 0U;
+    Follow_ResetFilters();
+    s_last_frame_cnt = v->frame_cnt;
+  }
+
+  if (manual_mode != 0U)
+  {
+    s_last_frame_cnt    = v->frame_cnt;
+    s_was_tracking      = 0U;
+    s_follow_info.dx    = 0;
+    s_follow_info.dy    = 0;
+    s_follow_info.state = FOLLOW_STATE_MANUAL_LOOK;
+
+    /* 任一轴 GIMBAL_LOST 时严禁解锁或下发新目标 */
+    if ((Gimbal_Yaw_GetState() == GIMBAL_LOST) ||
+        (Gimbal_Pitch_GetState() == GIMBAL_LOST))
+    {
+      return;
+    }
+
+    if (req_abs != 0U)
+    {
+      s_manual_target_yaw   = Follow_ClampF(abs_yaw,   -FOLLOW_MAX_YAW_DEG,   FOLLOW_MAX_YAW_DEG);
+      s_manual_target_pitch = Follow_ClampF(abs_pitch, -FOLLOW_MAX_PITCH_DEG, FOLLOW_MAX_PITCH_DEG);
+      Gimbal_Yaw_SetTargetDeg(s_manual_target_yaw);
+      Gimbal_Pitch_SetTargetDeg(s_manual_target_pitch);
+    }
+    else if (req_delta != 0U)
+    {
+      if (need_init != 0U)
+      {
+        s_manual_target_yaw   = Follow_ClampF(Gimbal_Yaw_GetCurrDeg(),   -FOLLOW_MAX_YAW_DEG,   FOLLOW_MAX_YAW_DEG);
+        s_manual_target_pitch = Follow_ClampF(Gimbal_Pitch_GetCurrDeg(), -FOLLOW_MAX_PITCH_DEG, FOLLOW_MAX_PITCH_DEG);
+      }
+      s_manual_target_yaw   = Follow_ClampF(s_manual_target_yaw   + delta_yaw,   -FOLLOW_MAX_YAW_DEG,   FOLLOW_MAX_YAW_DEG);
+      s_manual_target_pitch = Follow_ClampF(s_manual_target_pitch + delta_pitch, -FOLLOW_MAX_PITCH_DEG, FOLLOW_MAX_PITCH_DEG);
+      Gimbal_Yaw_SetTargetDeg(s_manual_target_yaw);
+      Gimbal_Pitch_SetTargetDeg(s_manual_target_pitch);
+    }
     return;
   }
 

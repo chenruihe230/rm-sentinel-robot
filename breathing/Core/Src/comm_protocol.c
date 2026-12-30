@@ -32,6 +32,8 @@ int32_t Comm_GetExpectedDataLen(uint8_t type)
             return (int32_t)COMM_LEN_CMD_VISUAL_APPROACH;
         case COMM_TYPE_TELEMETRY_APPROACH:
             return (int32_t)COMM_LEN_TELEMETRY_APPROACH;
+        case COMM_TYPE_CMD_GIMBAL_MANUAL:
+            return (int32_t)COMM_LEN_CMD_GIMBAL_MANUAL;
         default:
             return -1;
     }
@@ -342,5 +344,31 @@ uint8_t Comm_UnpackTelemetryApproach(const uint8_t *data, uint32_t len, Comm_Tel
     tlm->vx_cmd_mmps      = (int16_t)Comm_ReadU16LE(&data[8]);
     tlm->omega_cmd_mradps = (int16_t)Comm_ReadU16LE(&data[10]);
 
+    return 1U;
+}
+
+uint32_t Comm_PackCmdGimbalManual(uint8_t *out_data, const Comm_CmdGimbalManual_t *cmd)
+{
+    if ((out_data == NULL) || (cmd == NULL))
+    {
+        return 0U;
+    }
+
+    out_data[0] = cmd->op;
+    Comm_WriteU16LE(&out_data[1], (uint16_t)cmd->yaw_01deg);
+    Comm_WriteU16LE(&out_data[3], (uint16_t)cmd->pitch_01deg);
+    return COMM_LEN_CMD_GIMBAL_MANUAL;
+}
+
+uint8_t Comm_UnpackCmdGimbalManual(const uint8_t *data, uint32_t len, Comm_CmdGimbalManual_t *cmd)
+{
+    if ((data == NULL) || (cmd == NULL) || (len != COMM_LEN_CMD_GIMBAL_MANUAL))
+    {
+        return 0U;
+    }
+
+    cmd->op          = data[0];
+    cmd->yaw_01deg   = (int16_t)Comm_ReadU16LE(&data[1]);
+    cmd->pitch_01deg = (int16_t)Comm_ReadU16LE(&data[3]);
     return 1U;
 }

@@ -183,6 +183,10 @@ static const char *GimbalSummaryShort(void)
   {
     return "INHIBIT";
   }
+  if (Follow_IsManualLook() != 0U)
+  {
+    return "MAN";
+  }
   return "OK";
 }
 

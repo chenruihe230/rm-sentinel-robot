@@ -74,6 +74,7 @@ extern "C" {
 #define COMM_TYPE_TELEMETRY             0x10U
 #define COMM_TYPE_CMD_VISUAL_APPROACH   0x30U
 #define COMM_TYPE_TELEMETRY_APPROACH    0x31U
+#define COMM_TYPE_CMD_GIMBAL_MANUAL     0x32U
 
 /* 各 TYPE 固定载荷长度（字节） */
 #define COMM_LEN_CMD_POLL               0U
@@ -84,11 +85,17 @@ extern "C" {
 #define COMM_LEN_TELEMETRY              26U
 #define COMM_LEN_CMD_VISUAL_APPROACH    1U
 #define COMM_LEN_TELEMETRY_APPROACH     12U
+#define COMM_LEN_CMD_GIMBAL_MANUAL      5U
 
 /* 0x30 CMD_VISUAL_APPROACH 操作码定义 */
 #define COMM_APPROACH_OP_EXIT           0x00U  /* 0 = 退出趋近 */
 #define COMM_APPROACH_OP_ENTER          0x01U  /* 1 = 人工请求进入趋近 */
 #define COMM_APPROACH_OP_QUERY          0x02U  /* 2 = 仅查询 0x31 遥测（不改模式、不自动重进） */
+
+/* 0x32 CMD_GIMBAL_MANUAL 操作码定义（阶段 7 附单 S7-06：键盘手动云台看路） */
+#define COMM_GIMBAL_MANUAL_OP_AUTO      0x00U  /* 0 = 退出手动看路，切回 YOLO 视觉自动跟随 */
+#define COMM_GIMBAL_MANUAL_OP_DELTA     0x01U  /* 1 = 相对增角微调（yaw/pitch 单位 0.1°） */
+#define COMM_GIMBAL_MANUAL_OP_ABS       0x02U  /* 2 = 绝对角度/一键回中位（0°,0°） */
 
 /* Comm_ParseFrame 返回错码 */
 #define COMM_PARSE_OK              ((int8_t)0)
@@ -151,6 +158,14 @@ typedef struct
     int16_t  omega_cmd_mradps; /* 趋近转向角速度指令 (mrad/s)，2B */
 } Comm_TelemetryApproach_t;
 
+/* CMD_GIMBAL_MANUAL (0x32, 5B) 载荷结构（S7-06 键盘手动云台看路，小端逐字节编解码） */
+typedef struct
+{
+    uint8_t op;                /* 0=切回自动跟随, 1=相对增角微调, 2=绝对角度/回中位(0°,0°)，1B */
+    int16_t yaw_01deg;         /* Yaw 角度/增角（0.1°/LSB，左正右负），2B */
+    int16_t pitch_01deg;       /* Pitch 角度/增角（0.1°/LSB，抬头正低头负），2B */
+} Comm_CmdGimbalManual_t;
+
 /* 通用解析帧结构 */
 typedef struct
 {
@@ -180,6 +195,8 @@ uint32_t Comm_PackCmdApproach(uint8_t *out_data, const Comm_CmdApproach_t *cmd);
 uint8_t  Comm_UnpackCmdApproach(const uint8_t *data, uint32_t len, Comm_CmdApproach_t *cmd);
 uint32_t Comm_PackTelemetryApproach(uint8_t *out_data, const Comm_TelemetryApproach_t *tlm);
 uint8_t  Comm_UnpackTelemetryApproach(const uint8_t *data, uint32_t len, Comm_TelemetryApproach_t *tlm);
+uint32_t Comm_PackCmdGimbalManual(uint8_t *out_data, const Comm_CmdGimbalManual_t *cmd);
+uint8_t  Comm_UnpackCmdGimbalManual(const uint8_t *data, uint32_t len, Comm_CmdGimbalManual_t *cmd);
 
 #ifdef __cplusplus
 }

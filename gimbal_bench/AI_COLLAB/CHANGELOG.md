@@ -7,6 +7,212 @@
 
 ## 2026-12-30
 
+### 21:32 — S7-06 ✅ 通过，阶段 7 全部收口（移交 Codex 阶段 8）
+
+```text
+改了什么：HC-12 新增 0x32 键盘手动云台看路，阶段 7 主线 + 附单全部收口，
+          新建给 Codex 的阶段 8 移交速览卡；待人类 stage-07-final 冻结备份。
+涉及文件：breathing/Core/Inc/{comm_protocol.h,follow.h}、Core/Src/{comm_protocol.c,
+          comm_session.c,follow.c,main.c}、TOOL/hmi_fpv 四文件；hex 103,932B @21:13:39；
+          ACCEPTANCE\STAGE_06.md §8、BRIEF_FOR_CODEX_STAGE_08.md、同步板/流水/README。
+是否需动 CubeMX：否（.ioc 零改，15 手动 .c 不变）。
+```
+
+### 18:22 — S7-05 ✅ 阶段 7 主线正式收口 + 派发附单 S7-06
+
+```text
+改了什么：阶段 7 主线 S7-00~05 全过（Codex §九 11/11），STM32 全程零改动，
+          仅 TOOL\hmi_fpv 四文件更新；人类申请附单 S7-06 键盘手动控制云台看路，
+          按 HC-12 0x32 增量与严格安全边界派单。
+涉及文件：ACCEPTANCE\STAGE_06.md §7、DISPATCHES\STAGE_06\S7_06_GIMBAL_MANUAL_LOOK.md（新建）、
+          AI_SYNC.md、AI_WORKLOG、README、沙盒根 README；阶段 7 主线源码/.ioc/hex 零改动。
+是否需动 CubeMX：否（S7-06 预计亦零改 .ioc）。
+```
+
+### 17:58 — S7-03 ✅ 通过，放行 S7-04（HMI 融合模式二）
+
+```text
+改了什么：FPV/YOLO/视觉串口共存与强 EMI 通过（含 S7-02 必复核项 10s 均值 ≥15fps 闭环），
+          放行 HMI 融合 0x30/0x31 单。
+涉及文件：TOOL\hmi_fpv\maixcam_yolo_uart_fpv.py（FPV_TARGET_FPS_L0=20.0/Q45，四级降级阈值
+          25/22/18）、ACCEPTANCE\STAGE_06.md §6、同步板/流水/README；
+          STM32 源码/.ioc/hex 与旧脚本/模型/TOOL\hmi\ 零改动。
+是否需动 CubeMX：否。
+```
+
+### 17:52 — S7-02 ✅ 通过，放行 S7-03（共存与 EMI）
+
+```text
+改了什么：MaixCAM 侧 WiFi FPV 观察链独立跑通（纯观察、三链隔离），放行共存与强 EMI 验证。
+涉及文件：新增 TOOL\hmi_fpv\maixcam_yolo_uart_fpv.py、bench_fpv_s7_02.py；
+          ACCEPTANCE\STAGE_06.md §5、AI_SYNC.md、AI_WORKLOG、README、沙盒根 README；
+          STM32 源码/.ioc/hex 与旧脚本/模型/TOOL\hmi\ 零改动。
+是否需动 CubeMX：否。
+```
+
+### 17:15 — S7-01 ✅ 通过，放行 S7-02（FPV 独立链路）
+
+```text
+改了什么：L8 无手静置重训完成，v4 model_340099 成为现行视觉运行态，放行 FPV 独立链路验证。
+涉及文件：新增 TOOL\yolo_model\v4\（model_340099.*、maixcam_yolo_uart_v4.py）、
+          TOOL\yolo_dataset_s7_01\、MODEL_LEDGER.md 追加、ACCEPTANCE\STAGE_06.md §4、
+          同步板/流水/README；STM32 源码/.ioc/hex 与旧 v3/v2 零改动。
+是否需动 CubeMX：否。
+```
+
+### 16:44 — S7-00 ✅ 通过，放行 S7-01（L8 无手静置重训，P0）
+
+```text
+改了什么：阶段 6 基线冻结备份完成并核对通过，放行阶段 7 P0 视觉重训单。
+涉及文件：backups\stage-06-final_2026-12-30.zip、Git 标签 stage-06-final(2c640107)、
+          ACCEPTANCE\STAGE_06.md §3、AI_SYNC.md、AI_WORKLOG、README、沙盒根 README；
+          本单源码/.ioc/模型零改动（git diff stage-06-final 为空）。
+是否需动 CubeMX：否。
+```
+
+### 16:38 — 人类批准阶段 7 + 拆出 S7-00~S7-05 共 6 单
+
+```text
+改了什么：按 PLAN_STAGE_07.md 拆 S7-00 基线冻结与批准、S7-01 L8 重训(P0)、
+          S7-02 FPV 独立链路、S7-03 共存与 EMI、S7-04 HMI 融合 0x30/0x31、
+          S7-05 全车联合回归；新建阶段 7 验收记录；当前唯一可执行 S7-00。
+涉及文件：DISPATCHES\STAGE_06\S7_00~S7_05_*.md、ACCEPTANCE\STAGE_06.md、
+          AI_SYNC.md、AI_WORKLOG、README、沙盒根 README；源码/.ioc/hex 零改动。
+是否需动 CubeMX：否。
+```
+
+### 16:35 — Codex 阶段 7 正式规划定稿收口（待人类批准）
+
+```text
+改了什么：Codex 新增 PLAN_STAGE_07.md 并更新 PROJECT_OVERVIEW.md；WorkBuddy 归档阶段 7
+          优先级、三链隔离架构与 S7-00~S7-05 分批门禁，阶段 7 未启动、未派实现单。
+涉及文件：breath\AI_COLLAB\PLAN_STAGE_07.md、breath\breathing\docs\PROJECT_OVERVIEW.md；
+          沙盒 AI_SYNC.md / AI_WORKLOG / README / 索引；源码/.ioc/hex 零改动。
+是否需动 CubeMX：否。
+```
+
+### 16:25 — S6-07 ✅ 通过，阶段 6 实现正式收口（移交 Codex）
+
+```text
+改了什么：阶段 6 全车联合回归与 §七 11/11 验收通过，零代码改动；新建给 Codex 的阶段 7
+          移交速览卡 BRIEF_FOR_CODEX_STAGE_07.md，登记 L8 与 WiFi FPV 融合需求。
+涉及文件：ACCEPTANCE\STAGE_05.md §11、AI_SYNC.md、AI_WORKLOG_WORKBUDDY.md、
+          README.md、BRIEF_FOR_CODEX_STAGE_07.md（新建）；主工程源码仅保留已签收的
+          follow.h / gimbal.c / approach.h，本单零触碰。
+是否需动 CubeMX：否。
+```
+
+### 16:20 — S6-06 W3 ✅ 通过，放行 S6-07（阶段 6 收官单）
+
+```text
+改了什么：默认 0.20/0.50 版完整备份 + 编译期宏开关启用 0.25/0.65 候选第一步；
+          停止距离/9 项故障/满载实车复测通过，人类 16:14 二次确认采用候选版进 S6-07。
+涉及文件：breath\breathing\Core\Inc\approach.h（APPROACH_GUARDRAIL_CANDIDATE_EN=1，
+          默认 0.20/0.50 保留在 #else）；backups\s6-05-default-020-050\breathing_s6_05_default_020_050.hex、
+          backups\s6-05-default-020-050_2026-12-30.zip、Git 标签 s6-05-default-guardrail；
+          hex 101,240B @12-30 16:05:35；ACCEPTANCE\STAGE_05.md §10 与同步板等文档。
+是否需动 CubeMX：否。
+```
+
+### 16:05 — S6-06 W1✅+W2✅，放行 W3（人类单独批准 0.25/0.65 独立候选）
+
+```text
+改了什么：9 项硬护栏安全论证归档；人类 15:59 单独批准候选第一步；放行独立可回退候选版实测。
+涉及文件：breath\AI_COLLAB\S6_06_GUARDRAIL_SAFETY_CASE.md（新建，反重力产出）、
+          AI_COLLAB\ACCEPTANCE\STAGE_05.md（§9）、AI_COLLAB\AI_SYNC.md、
+          AI_WORKLOG_WORKBUDDY.md、CHANGELOG.md、README.md
+是否动 CubeMX：否（W1 零源码/护栏改动，hex 仍 101,211B @12:06:15）
+备注：W3 须先备份默认 0.20/0.50 hex + 标签，编译期宏开关建候选（禁倒车、斜率不变），
+      贴尺实测停止距离、9/9 故障与满载复测；任一不过一键回退默认版，
+      W3 全过且人类二次确认后 S6-07 才可采用候选版。
+```
+
+### 15:52 — S6-05 ✅ 通过，放行 S6-06（仅 W1 安全论证，默认不放宽）
+
+```text
+改了什么：模式二转向死区优化通过；放行硬护栏安全论证阶段（严禁未批准放宽）。
+涉及文件：AI_COLLAB\ACCEPTANCE\STAGE_05.md（§8）、AI_COLLAB\AI_SYNC.md、
+          AI_WORKLOG_WORKBUDDY.md、CHANGELOG.md、README.md
+          （主工程仅 approach.h:40-41 两行：YawDead 3.5→6.0、YawWake 5.5→9.0，
+            回退 3.5/5.5；hex 101,211B @12-30 12:06:15）
+是否动 CubeMX：否（.ioc/硬护栏 0.20·0.50·禁倒车/9/9 故障链零改）
+备注：人类「希望做放宽论证与候选评估」≠ 单独批准；W1 仅论证零代码改动，
+      候选 ≤0.25/0.65 须 9 项论证 + 人类单独批准后才允许建立/启用。
+```
+
+### 12:05 — S6-04 ✅ 通过，放行 S6-05（模式二死区优化）
+
+```text
+改了什么：Yaw 限幅裁定维持 ±60°、跟随速度分步提至 500 步/s；按人类指令收紧 Pitch 软限幅；
+          放行模式二死区优化单。
+涉及文件：AI_COLLAB\ACCEPTANCE\STAGE_05.md（§7）、AI_COLLAB\AI_SYNC.md、
+          AI_WORKLOG_WORKBUDDY.md、CHANGELOG.md、README.md
+          （主工程仅 follow.h FOLLOW_MAX_PITCH_DEG=45.0f 与 gimbal.c
+            GIMBAL_FOLLOW_ARR_ACTIVE=9U；hex 101,211B @12-30 11:58:27）
+是否动 CubeMX：否（.ioc/gimbal.h/15 手动 .c 清单零改）
+备注：ARR_FOLLOW=11U 与 FOLLOW_MAX_PITCH_DEG=60.0f 均保留回退值；
+      S6-05 仅改 approachYawDead/YawWake 一组，硬护栏 0.20/0.50/禁倒车禁改。
+```
+
+### 11:48 — S6-03 ✅ 通过，放行 S6-04（Yaw 限幅/速度分步优化）
+
+```text
+改了什么：L7 中心 Yaw 慢摆治理通过；放行 Yaw 限幅与跟随速度分步单因素优化。
+涉及文件：AI_COLLAB\ACCEPTANCE\STAGE_05.md（§6）、AI_COLLAB\AI_SYNC.md、
+          AI_WORKLOG_WORKBUDDY.md、CHANGELOG.md、README.md
+          （主工程仅 follow.h +9/-4：KP 0.16→0.10、KD 0.08→0.22，hex @11:40:51）
+是否动 CubeMX：否（.ioc 零改，15 手动 .c；限幅 60°、ARR_FOLLOW=11、Pitch 死区 20 未动）
+备注：L8 新登记（v3 模型对无手静置红牌易漏检）移交后续评估，不混入 S6-04~07；
+      S6-04 严格 W1 余量验证 → 仅扩限幅 → 仅提 ARR_FOLLOW，一次一因素可回退。
+```
+
+### 11:30 — S6-02 ✅ 通过，放行 S6-03（L7 中心 Yaw 慢摆治理）
+
+```text
+改了什么：L6 逆光数据集与 YOLO v3 重训通过；车端运行态切至 v3，放行 S6-03。
+涉及文件：AI_COLLAB\ACCEPTANCE\STAGE_05.md（§5）、AI_COLLAB\AI_SYNC.md、
+          AI_WORKLOG_WORKBUDDY.md、CHANGELOG.md、README.md
+          （MaixCAM 侧新增 TOOL\yolo_dataset_s6_02\、TOOL\yolo_model\v3\、
+            TOOL\yolo_model\MODEL_LEDGER.md，由反重力执行）
+是否动 CubeMX：否（STM32 源码/.ioc/hex 与旧模型/旧脚本零改动）
+备注：独立逆光验证集 10%→100%，推理 22.9ms 持平；v2 model_339564 完整保留一键回退；
+      S6-03 只允许 follow.h/.c 死区/阻尼/软着陆单变量小步，固定 Yaw 限幅与 ARR_FOLLOW。
+```
+
+### 10:52 — S6-01 ✅ 通过，放行 S6-02（L6 逆光数据与 YOLO 重训）
+
+```text
+改了什么：MaixCAM 既有脱机自启确认回归通过；放行 L6 逆光数据重训单。
+涉及文件：AI_COLLAB\ACCEPTANCE\STAGE_05.md（§4）、AI_COLLAB\AI_SYNC.md、
+          AI_WORKLOG_WORKBUDDY.md、CHANGELOG.md、README.md
+是否动 CubeMX：否（S6-01 零改动；git status 空、hex 仍 101,346B @11:54:57）
+备注：10 行逐次冷启动 F/E/U 未抄录，按 S5-05/S5-06 一致口径接受综合确认、不编造；
+      S6-02 旧 model_339564.* 完整保留可回退，12B 帧与 STM32 零改。
+```
+
+### 10:45 — S6-00 ✅ 通过，放行 S6-01（MaixCAM 既有自启确认回归）
+
+```text
+改了什么：阶段 5 基线备份可恢复核对通过；放行阶段 6 第二单 S6-01。
+涉及文件：AI_COLLAB\ACCEPTANCE\STAGE_05.md（新建）、AI_COLLAB\AI_SYNC.md、
+          AI_WORKLOG_WORKBUDDY.md、CHANGELOG.md、README.md
+是否动 CubeMX：否（S6-00 零改动；备份 D:\stm32\stm32f4\backups\stage-05-final_2026-12-30.zip
+              39,064,102B + 附注标签 stage-05-final）
+备注：S6-01 不新增自启开发，仅冷启动 10 次/串口恢复/模型加载/FPS/手动回退验证。
+```
+
+### 10:40 — 阶段 6 批准启动，拆出 S6-00~S6-07 共 8 单
+
+```text
+改了什么：依据 Codex PLAN_STAGE_06.md 与人类明确批准（10:33），按严格串行门禁拆单。
+涉及文件：AI_COLLAB\DISPATCHES\STAGE_05\S6_00_BASELINE_BACKUP.md ~
+          S6_07_FINAL_REGRESSION.md（8 单新建，各含可复制提示词）、
+          AI_COLLAB\AI_SYNC.md、AI_WORKLOG_WORKBUDDY.md、CHANGELOG.md、README.md
+是否动 CubeMX：否（本轮纯拆单与登记文件锁；当前唯一可执行 S6-00 备份，零代码改动）
+备注：S6-01 不新增自启开发；S6-04 一次只改一因素；S6-06 默认不放宽硬护栏，
+      候选须安全论证 + 人类单独批准；任何门禁未过不得跳下一步。
+```
+
 ### 10:20 — S5-06 ✅ 通过，阶段 5 实现正式收口（移交 Codex）
 
 ```text

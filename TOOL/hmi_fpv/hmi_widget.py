@@ -174,16 +174,31 @@ class ChassisFpvHmiWindow(QMainWindow):
         self.tracker = actions.ActionTracker()
         self.sequencer = actions.ActionScriptSequencer(settle_delay_s=0.30)
         self.latest_tlm: Optional[proto.TelemetryExt] = None
+        self.latest_appr: Optional[proto.TelemetryApproachExt] = None
         self._nav_target_xy: Optional[tuple] = None
         self._serial_connected: bool = False
         self._last_rtt_ms: float = 0.0
         self._last_hz: float = 0.0
+        self._last_loss_pct: float = 0.0
         self._saved_visual_sizes: list = [575, 485]
+
+        # S7-04 视频丢失 >1.0s 上位机监督状态（仅监督发 0x30=0，绝不直接驱动执行器）
+        self._fpv_watch_armed: bool = False
+        self._fpv_lost_since: float = 0.0
+        self._fpv_lost_exit_sent: bool = False
+        self._video_lost_alert: bool = False
 
         # WASD 键盘状态集合
         self._wasd_pressed: Set[int] = set()
         self._wasd_moving: bool = False
         self._last_wasd_cmd: tuple = (0.0, 0.0)
+
+        # S7-06 键盘手动云台看路状态（与 WASD 并行，仅走 HC-12 0x32，绝不走 WiFi）
+        self._gimbal_pressed: Set[int] = set()
+        self._gimbal_last_step_t: float = 0.0
+        self._gimbal_ctrl_src: str = "AUTO_FOLLOW"  # "AUTO_FOLLOW" | "MANUAL_LOOK"
+        self._gimbal_est_yaw: float = 0.0
+        self._gimbal_est_pitch: float = 0.0
 
         central = QWidget(self)
         self.setCentralWidget(central)
@@ -455,7 +470,7 @@ class ChassisFpvHmiWindow(QMainWindow):
         seq_v.addLayout(edit_row)
 
         self.list_seq = QListWidget()
-        self.list_seq.setFixedHeight(84)
+        self.list_seq.setFixedHeight(48)
         seq_v.addWidget(self.list_seq)
 
         self.lbl_seq_status = QLabel("剧本队列状态: 空闲 | 双击右侧 X-Y 轨迹图可触发『演示级导航（误差 ~5cm）』")
@@ -463,6 +478,114 @@ class ChassisFpvHmiWindow(QMainWindow):
         seq_v.addWidget(self.lbl_seq_status)
 
         left_v.addWidget(grp_seq)
+
+        # -------------------- 模式二：视觉自主趋近 (S5-04 / S7-04 | 0x30 / 0x31) --------------------
+        grp_appr = QGroupBox("🎯 模式二：视觉自主趋近 (TYPE 0x30/0x31 | 仅人工启动 · 0.25/0.65)")
+        appr_v = QVBoxLayout(grp_appr)
+        appr_v.setContentsMargins(8, 5, 8, 5)
+        appr_v.setSpacing(3)
+
+        appr_btn_row = QHBoxLayout()
+        self.btn_appr_enter = QPushButton("▶ 进入视觉趋近 (F1 / 0x30=1)")
+        self.btn_appr_enter.setStyleSheet("background-color:#059669;color:#FFFFFF;font-weight:bold;")
+        self.btn_appr_enter.clicked.connect(lambda: self._trigger_approach_cmd(proto.APPROACH_OP_ENTER))
+        appr_btn_row.addWidget(self.btn_appr_enter)
+
+        self.btn_appr_exit = QPushButton("■ 退出视觉趋近 (F2 / 0x30=0)")
+        self.btn_appr_exit.setStyleSheet("background-color:#D97706;color:#FFFFFF;font-weight:bold;")
+        self.btn_appr_exit.clicked.connect(lambda: self._trigger_approach_cmd(proto.APPROACH_OP_EXIT))
+        appr_btn_row.addWidget(self.btn_appr_exit)
+
+        self.shortcut_f1 = QShortcut(QKeySequence(Qt.Key.Key_F1), self)
+        self.shortcut_f1.activated.connect(lambda: self._trigger_approach_cmd(proto.APPROACH_OP_ENTER))
+        self.shortcut_f2 = QShortcut(QKeySequence(Qt.Key.Key_F2), self)
+        self.shortcut_f2.activated.connect(lambda: self._trigger_approach_cmd(proto.APPROACH_OP_EXIT))
+
+        btn_appr_qry = QPushButton("查询 0x31")
+        btn_appr_qry.clicked.connect(lambda: self._trigger_approach_cmd(proto.APPROACH_OP_QUERY))
+        appr_btn_row.addWidget(btn_appr_qry)
+        appr_v.addLayout(appr_btn_row)
+
+        self.lbl_appr_mode = QLabel("模式: GIMBAL_ONLY(默认不趋近) | 状态: IDLE | 故障: NONE")
+        self.lbl_appr_mode.setStyleSheet("color:#00E5FF;font-family:Consolas,monospace;font-weight:bold;")
+        appr_v.addWidget(self.lbl_appr_mode)
+
+        self.lbl_appr_vals = QLabel("YawErr: -- ° | Area: -- | vx: +0.000 m/s | ω: +0.000 rad/s")
+        self.lbl_appr_vals.setStyleSheet("color:#E2E8F0;font-family:Consolas,monospace;")
+        appr_v.addWidget(self.lbl_appr_vals)
+
+        watch_row = QHBoxLayout()
+        self.chk_video_loss_exit = QCheckBox("视频丢失 >1s 监督发 0x30=0 退出趋近")
+        self.chk_video_loss_exit.setChecked(True)
+        self.chk_video_loss_exit.setStyleSheet("color:#FACC15;font-weight:bold;")
+        watch_row.addWidget(self.chk_video_loss_exit)
+
+        self.lbl_video_watch = QLabel("图传监督: 待连图传")
+        self.lbl_video_watch.setStyleSheet("color:#94A3B8;font-family:Consolas,monospace;")
+        watch_row.addWidget(self.lbl_video_watch)
+        watch_row.addStretch()
+        appr_v.addLayout(watch_row)
+
+        left_v.addWidget(grp_appr)
+
+        # -------------------- S7-06：云台手动看路快捷控区 (TYPE 0x32 | I/J/K/L · ↑↓←→ 与 WASD 并行) --------------------
+        grp_gim = QGroupBox("👀 云台看路控制 (TYPE 0x32 | I/J/K/L 或 ↑↓←→ 控云台 · C 回中 · F3 切自动)")
+        gim_v = QVBoxLayout(grp_gim)
+        gim_v.setContentsMargins(8, 4, 8, 4)
+        gim_v.setSpacing(3)
+
+        gim_row1 = QHBoxLayout()
+        self.chk_gimbal_keys = QCheckBox("启用云台键盘 (I/J/K/L·↑↓←→)")
+        self.chk_gimbal_keys.setChecked(True)
+        self.chk_gimbal_keys.setStyleSheet("color:#A855F7;font-weight:bold;")
+        self.chk_gimbal_keys.toggled.connect(self._on_gimbal_keys_toggled)
+        gim_row1.addWidget(self.chk_gimbal_keys)
+
+        gim_row1.addWidget(QLabel("步长:"))
+        self.cmb_gimbal_step = QComboBox()
+        for deg_v in (3.0, 5.0, 10.0, 15.0):
+            self.cmb_gimbal_step.addItem(f"{deg_v:.0f}°", deg_v)
+        self.cmb_gimbal_step.setCurrentIndex(1)  # 默认 5° (>1.8°驱动死区)
+        self.cmb_gimbal_step.setFixedWidth(64)
+        gim_row1.addWidget(self.cmb_gimbal_step)
+
+        self.btn_gim_center = QPushButton("🎯 一键回中 (C)")
+        self.btn_gim_center.setStyleSheet("background-color:#7C3AED;color:#FFFFFF;font-weight:bold;")
+        self.btn_gim_center.clicked.connect(self._trigger_gimbal_center)
+        gim_row1.addWidget(self.btn_gim_center)
+
+        self.btn_gim_toggle = QPushButton("🔄 切回自动跟随 (F3)")
+        self.btn_gim_toggle.setStyleSheet("background-color:#0284C7;color:#FFFFFF;font-weight:bold;")
+        self.btn_gim_toggle.clicked.connect(self._trigger_gimbal_toggle_mode)
+        gim_row1.addWidget(self.btn_gim_toggle)
+        gim_v.addLayout(gim_row1)
+
+        gim_row2 = QHBoxLayout()
+        btn_g_up = QPushButton("▲ 抬头(I/↑)")
+        btn_g_up.clicked.connect(lambda: self._trigger_gimbal_step(0.0, +self._get_gimbal_step_deg()))
+        gim_row2.addWidget(btn_g_up)
+
+        btn_g_dn = QPushButton("▼ 低头(K/↓)")
+        btn_g_dn.clicked.connect(lambda: self._trigger_gimbal_step(0.0, -self._get_gimbal_step_deg()))
+        gim_row2.addWidget(btn_g_dn)
+
+        btn_g_lt = QPushButton("◀ 左看(J/←)")
+        btn_g_lt.clicked.connect(lambda: self._trigger_gimbal_step(+self._get_gimbal_step_deg(), 0.0))
+        gim_row2.addWidget(btn_g_lt)
+
+        btn_g_rt = QPushButton("▶ 右看(L/→)")
+        btn_g_rt.clicked.connect(lambda: self._trigger_gimbal_step(-self._get_gimbal_step_deg(), 0.0))
+        gim_row2.addWidget(btn_g_rt)
+        gim_v.addLayout(gim_row2)
+
+        self.lbl_gimbal_mode = QLabel("云台控制源: AUTO_FOLLOW (上电默认 YOLO 自动跟随 | 软限幅 ±60°/±45°)")
+        self.lbl_gimbal_mode.setStyleSheet("color:#10B981;font-family:Consolas,monospace;font-weight:bold;")
+        gim_v.addWidget(self.lbl_gimbal_mode)
+
+        self.shortcut_f3 = QShortcut(QKeySequence(Qt.Key.Key_F3), self)
+        self.shortcut_f3.activated.connect(self._trigger_gimbal_toggle_mode)
+
+        left_v.addWidget(grp_gim)
 
         # -------------------- 三、数据区 --------------------
         grp_data = QGroupBox("三、实时遥测数据区 (26B TELEMETRY)")
@@ -519,6 +642,7 @@ class ChassisFpvHmiWindow(QMainWindow):
             self.fpv_panel.cmb_rotate.setCurrentIndex(rot_idx)
         self.fpv_panel.sig_log.connect(self.append_log)
         self.fpv_panel.sig_view_mode_changed.connect(self._on_fpv_view_mode_changed)
+        self.fpv_panel.sig_stream_state.connect(self._on_fpv_stream_state)
         fpv_v.addWidget(self.fpv_panel)
         self.visual_split.addWidget(self.grp_fpv)
 
@@ -566,6 +690,7 @@ class ChassisFpvHmiWindow(QMainWindow):
 
         # 绑定 HC-12 串口后台线程信号
         self.worker.sig_telemetry.connect(self._on_telemetry)
+        self.worker.sig_approach_telemetry.connect(self._on_approach_telemetry)
         self.worker.sig_raw_frame.connect(self.raw_tab.on_raw_frame)
         self.worker.sig_log.connect(self.append_log)
         self.worker.sig_link_state.connect(self._on_link_state)
@@ -641,10 +766,14 @@ class ChassisFpvHmiWindow(QMainWindow):
         st = self.tracker.state
         act_str = f"{st} {int(round(self.tracker.progress_pct))}%" if st == "RUNNING" else st
 
+        atlm = self.latest_appr
         self.fpv_panel.canvas.update_chassis_hud(
             serial_ok=self._serial_connected,
             rtt_ms=self._last_rtt_ms,
             hz=self._last_hz,
+            drop_cnt=(tlm.drop_count if tlm is not None else 0),
+            timeout_cnt=(tlm.timeout_count if tlm is not None else 0),
+            loss_pct=self._last_loss_pct,
             x_m=x_m,
             y_m=y_m,
             yaw_deg=yaw_deg,
@@ -653,35 +782,186 @@ class ChassisFpvHmiWindow(QMainWindow):
             gear_text=self._get_short_gear_label(),
             keys_text=self._get_pressed_keys_str(),
             act_text=act_str,
+            appr_mode=(atlm.mode if atlm is not None else 1),
+            appr_mode_name=(atlm.mode_name if atlm is not None else "GIMBAL_ONLY"),
+            appr_state_name=(atlm.state_name if atlm is not None else "IDLE"),
+            appr_fault=(atlm.fault if atlm is not None else 0),
+            appr_fault_name=(atlm.fault_name if atlm is not None else "NONE"),
+            appr_yaw_deg=(atlm.yaw_err_deg if atlm is not None else 0.0),
+            appr_area=(atlm.target_area if atlm is not None else 0),
+            appr_vx=(atlm.vx_cmd_mps if atlm is not None else 0.0),
+            appr_omega=(atlm.omega_cmd_rads if atlm is not None else 0.0),
+            video_lost_alert=self._video_lost_alert,
+            est_latency_ms=self.fpv_panel.est_latency_ms,
+            gimbal_ctrl_src=self._gimbal_ctrl_src,
+            gimbal_man_yaw=self._gimbal_est_yaw,
+            gimbal_man_pitch=self._gimbal_est_pitch,
+            gimbal_keys_text=self._get_pressed_gimbal_keys_str(),
         )
 
-    # ==================== WASD 键盘事件过滤与 50ms 周期控制 ====================
+    # ==================== WASD + 云台看路(I/J/K/L & ↑↓←→) 并行键盘事件过滤 ====================
+    def _get_gimbal_step_deg(self) -> float:
+        return float(self.cmb_gimbal_step.currentData() or 5.0)
+
+    def _get_pressed_gimbal_keys_str(self) -> str:
+        names = []
+        if (Qt.Key.Key_I in self._gimbal_pressed) or (Qt.Key.Key_Up in self._gimbal_pressed):
+            names.append("↑")
+        if (Qt.Key.Key_K in self._gimbal_pressed) or (Qt.Key.Key_Down in self._gimbal_pressed):
+            names.append("↓")
+        if (Qt.Key.Key_J in self._gimbal_pressed) or (Qt.Key.Key_Left in self._gimbal_pressed):
+            names.append("←")
+        if (Qt.Key.Key_L in self._gimbal_pressed) or (Qt.Key.Key_Right in self._gimbal_pressed):
+            names.append("→")
+        return "".join(names)
+
+    def _refresh_gimbal_ui(self) -> None:
+        if self._gimbal_ctrl_src == "MANUAL_LOOK":
+            self.lbl_gimbal_mode.setText(
+                f"云台控制源: MANUAL_LOOK (手动看路 | 目标 Y:{self._gimbal_est_yaw:+.1f}° P:{self._gimbal_est_pitch:+.1f}° | ±60°/±45°)"
+            )
+            self.lbl_gimbal_mode.setStyleSheet("color:#C084FC;font-family:Consolas,monospace;font-weight:bold;")
+            self.btn_gim_toggle.setText("🔄 切回自动跟随 (F3)")
+            self.btn_gim_toggle.setStyleSheet("background-color:#059669;color:#FFFFFF;font-weight:bold;")
+        else:
+            self.lbl_gimbal_mode.setText("云台控制源: AUTO_FOLLOW (YOLO 视觉自动跟随 | 软限幅 ±60°/±45°)")
+            self.lbl_gimbal_mode.setStyleSheet("color:#10B981;font-family:Consolas,monospace;font-weight:bold;")
+            self.btn_gim_toggle.setText("👀 切入手动看路 (F3)")
+            self.btn_gim_toggle.setStyleSheet("background-color:#0284C7;color:#FFFFFF;font-weight:bold;")
+        self._sync_fpv_hud()
+
+    def _on_gimbal_keys_toggled(self, checked: bool) -> None:
+        self._gimbal_pressed.clear()
+        if not checked:
+            self.append_log("INFO", "已关闭云台键盘快捷键 (I/J/K/L · ↑↓←→)")
+        else:
+            self.append_log("INFO", "👀 已启用云台键盘快捷键 (I/J/K/L 或 ↑↓←→ 看路，C 一键回中，F3 切换自动跟随)")
+        self._sync_fpv_hud()
+
+    def _can_send_gimbal_manual(self) -> bool:
+        if not self._ensure_connected():
+            return False
+        if (self.latest_appr is not None) and (self.latest_appr.mode == 2):
+            self.append_log("WARN", "当前处于模式二视觉自主趋近，车端会拒收 0x32 手动看路；请先 F2 退出趋近！")
+            return False
+        return True
+
+    def _trigger_gimbal_step(self, dyaw_deg: float, dpitch_deg: float, silent: bool = False) -> None:
+        if not self._can_send_gimbal_manual():
+            return
+        if self._gimbal_ctrl_src != "MANUAL_LOOK":
+            init_y = self.latest_appr.yaw_err_deg if self.latest_appr is not None else 0.0
+            self._gimbal_est_yaw = max(-60.0, min(60.0, init_y))
+            self._gimbal_est_pitch = 0.0
+            self._gimbal_ctrl_src = "MANUAL_LOOK"
+        self._gimbal_est_yaw = max(-60.0, min(60.0, self._gimbal_est_yaw + dyaw_deg))
+        self._gimbal_est_pitch = max(-45.0, min(45.0, self._gimbal_est_pitch + dpitch_deg))
+        self.worker.enqueue_gimbal_manual(
+            proto.GIMBAL_MANUAL_OP_DELTA, dyaw_deg, dpitch_deg, silent=silent
+        )
+        self._refresh_gimbal_ui()
+
+    def _trigger_gimbal_center(self) -> None:
+        if not self._can_send_gimbal_manual():
+            return
+        self._gimbal_ctrl_src = "MANUAL_LOOK"
+        self._gimbal_est_yaw = 0.0
+        self._gimbal_est_pitch = 0.0
+        self.worker.enqueue_gimbal_manual(
+            proto.GIMBAL_MANUAL_OP_ABS,
+            0.0,
+            0.0,
+            silent=False,
+            custom_log="🎯 云台一键回中位 (0x32 op=2: Yaw=0.0°, Pitch=0.0°)",
+        )
+        self._refresh_gimbal_ui()
+
+    def _trigger_gimbal_auto_follow(self) -> None:
+        if not self._ensure_connected():
+            return
+        self._gimbal_pressed.clear()
+        self._gimbal_ctrl_src = "AUTO_FOLLOW"
+        self.worker.enqueue_gimbal_manual(proto.GIMBAL_MANUAL_OP_AUTO, 0.0, 0.0, silent=False)
+        self._refresh_gimbal_ui()
+
+    def _trigger_gimbal_toggle_mode(self) -> None:
+        if self._gimbal_ctrl_src == "MANUAL_LOOK":
+            self._trigger_gimbal_auto_follow()
+        else:
+            # 切入手动看路并停在当前角 (op=1, delta=0,0)
+            self._trigger_gimbal_step(0.0, 0.0, silent=False)
+
+    def _dispatch_pressed_gimbal_keys(self, silent: bool = False) -> None:
+        step = self._get_gimbal_step_deg()
+        dy = 0.0
+        dp = 0.0
+        if (Qt.Key.Key_J in self._gimbal_pressed) or (Qt.Key.Key_Left in self._gimbal_pressed):
+            dy += step
+        if (Qt.Key.Key_L in self._gimbal_pressed) or (Qt.Key.Key_Right in self._gimbal_pressed):
+            dy -= step
+        if (Qt.Key.Key_I in self._gimbal_pressed) or (Qt.Key.Key_Up in self._gimbal_pressed):
+            dp += step
+        if (Qt.Key.Key_K in self._gimbal_pressed) or (Qt.Key.Key_Down in self._gimbal_pressed):
+            dp -= step
+        if abs(dy) > 1e-3 or abs(dp) > 1e-3:
+            self._gimbal_last_step_t = time.monotonic()
+            self._trigger_gimbal_step(dy, dp, silent=silent)
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if self.chk_wasd.isChecked() and event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
-            # 若当前焦点在 URL 输入框、HEX 输入框或数值微调框内，则放行正常数字/字母输入
+        if event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            # 若当前焦点在 URL 输入框、HEX 输入框或数值微调框内，放行正常键盘输入
             focus_w = QApplication.focusWidget()
             if isinstance(focus_w, (QLineEdit, QAbstractSpinBox)):
                 return super().eventFilter(watched, event)
 
             key = event.key()
-            gear_keys = (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3, Qt.Key.Key_4, Qt.Key.Key_5)
-            if key in gear_keys:
-                if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
-                    g_idx = gear_keys.index(key)
-                    if g_idx < self.cmb_wasd_gear.count():
-                        self.cmb_wasd_gear.setCurrentIndex(g_idx)
-                        self._sync_fpv_hud()
-                        self.append_log("INFO", f"🎮 WASD 换挡 -> {WASD_GEARS[g_idx][0]}")
-                return True
-            if key in (Qt.Key.Key_W, Qt.Key.Key_A, Qt.Key.Key_S, Qt.Key.Key_D):
-                if not event.isAutoRepeat():
-                    if event.type() == QEvent.Type.KeyPress:
-                        self._wasd_pressed.add(key)
-                        self._on_wasd_keys_changed()
-                    elif event.type() == QEvent.Type.KeyRelease:
-                        self._wasd_pressed.discard(key)
-                        self._on_wasd_keys_changed()
-                return True
+
+            # 1) S7-06 云台看路键位 (I/J/K/L、↑↓←→、C 回中) —— 与 WASD 完全并行
+            if self.chk_gimbal_keys.isChecked():
+                gim_keys = (
+                    Qt.Key.Key_I,
+                    Qt.Key.Key_J,
+                    Qt.Key.Key_K,
+                    Qt.Key.Key_L,
+                    Qt.Key.Key_Up,
+                    Qt.Key.Key_Down,
+                    Qt.Key.Key_Left,
+                    Qt.Key.Key_Right,
+                )
+                if key in gim_keys:
+                    if not event.isAutoRepeat():
+                        if event.type() == QEvent.Type.KeyPress:
+                            self._gimbal_pressed.add(key)
+                            self._dispatch_pressed_gimbal_keys(silent=False)
+                        elif event.type() == QEvent.Type.KeyRelease:
+                            self._gimbal_pressed.discard(key)
+                            self._sync_fpv_hud()
+                    return True
+                if key == Qt.Key.Key_C:
+                    if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                        self._trigger_gimbal_center()
+                    return True
+
+            # 2) 原有 WASD 驾驶与数字键 1~5 换挡（零回归保留）
+            if self.chk_wasd.isChecked():
+                gear_keys = (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3, Qt.Key.Key_4, Qt.Key.Key_5)
+                if key in gear_keys:
+                    if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                        g_idx = gear_keys.index(key)
+                        if g_idx < self.cmb_wasd_gear.count():
+                            self.cmb_wasd_gear.setCurrentIndex(g_idx)
+                            self._sync_fpv_hud()
+                            self.append_log("INFO", f"🎮 WASD 换挡 -> {WASD_GEARS[g_idx][0]}")
+                    return True
+                if key in (Qt.Key.Key_W, Qt.Key.Key_A, Qt.Key.Key_S, Qt.Key.Key_D):
+                    if not event.isAutoRepeat():
+                        if event.type() == QEvent.Type.KeyPress:
+                            self._wasd_pressed.add(key)
+                            self._on_wasd_keys_changed()
+                        elif event.type() == QEvent.Type.KeyRelease:
+                            self._wasd_pressed.discard(key)
+                            self._on_wasd_keys_changed()
+                    return True
         return super().eventFilter(watched, event)
 
     def _on_wasd_toggled(self, checked: bool) -> None:
@@ -778,11 +1058,87 @@ class ChassisFpvHmiWindow(QMainWindow):
                 self.worker.enqueue_velocity(vx, omega, silent=True)
                 self._sync_fpv_hud()
 
+        if self.chk_gimbal_keys.isChecked() and self._gimbal_pressed and self.worker.isRunning():
+            if (time.monotonic() - self._gimbal_last_step_t) >= 0.15:
+                self._dispatch_pressed_gimbal_keys(silent=True)
+
         if self.sequencer.active and self.worker.isRunning():
             nxt = self.sequencer.poll_next_step()
             if nxt is not None:
                 idx, total, step = nxt
                 self._dispatch_script_step(idx, total, step)
+
+        # S7-04 视频丢失 >1.0s 上位机监督（仅发 0x30=0 退出趋近，不直接控电机、不替代 STM32 安全链）
+        self._update_video_loss_supervisor()
+
+    def _on_fpv_stream_state(self, connected: bool, desc: str) -> None:
+        now_m = time.monotonic()
+        if connected:
+            self._fpv_watch_armed = True
+            self._fpv_lost_since = 0.0
+            self._fpv_lost_exit_sent = False
+            self._video_lost_alert = False
+            self.lbl_video_watch.setText("图传监督: 在线正常")
+            self.lbl_video_watch.setStyleSheet("color:#10B981;font-family:Consolas,monospace;font-weight:bold;")
+        elif not self.fpv_panel.stream_worker.isRunning():
+            # 用户主动点「断开图传」：解除监督，不误报断流，不影响纯 HC-12 模式二使用
+            self._fpv_watch_armed = False
+            self._fpv_lost_since = 0.0
+            self._fpv_lost_exit_sent = False
+            self._video_lost_alert = False
+            self.lbl_video_watch.setText("图传监督: 手动已关")
+            self.lbl_video_watch.setStyleSheet("color:#94A3B8;font-family:Consolas,monospace;")
+        elif self._fpv_watch_armed:
+            if self._fpv_lost_since <= 0.0:
+                self._fpv_lost_since = now_m
+            self._video_lost_alert = True
+            self.lbl_video_watch.setText("图传监督: ⚠ 视频流丢失!")
+            self.lbl_video_watch.setStyleSheet("color:#F43F5E;font-family:Consolas,monospace;font-weight:bold;")
+        self._sync_fpv_hud()
+
+    def _update_video_loss_supervisor(self) -> None:
+        if not self._fpv_watch_armed:
+            return
+        now_m = time.monotonic()
+        last_f = self.fpv_panel.last_frame_mono
+        stream_stale = (not self.fpv_panel.is_stream_connected) or (last_f > 0.0 and (now_m - last_f) > 1.0)
+
+        if not stream_stale:
+            if self._video_lost_alert:
+                self._video_lost_alert = False
+                self._fpv_lost_since = 0.0
+                self._fpv_lost_exit_sent = False
+                self.lbl_video_watch.setText("图传监督: 在线恢复(不自动重进)")
+                self.lbl_video_watch.setStyleSheet("color:#10B981;font-family:Consolas,monospace;font-weight:bold;")
+                self._sync_fpv_hud()
+            return
+
+        if self._fpv_lost_since <= 0.0:
+            self._fpv_lost_since = last_f if last_f > 0.0 else now_m
+        lost_dur = now_m - self._fpv_lost_since
+
+        if not self._video_lost_alert:
+            self._video_lost_alert = True
+            self.lbl_video_watch.setText("图传监督: ⚠ 视频流丢失!")
+            self.lbl_video_watch.setStyleSheet("color:#F43F5E;font-family:Consolas,monospace;font-weight:bold;")
+            self._sync_fpv_hud()
+
+        if (
+            self.chk_video_loss_exit.isChecked()
+            and (lost_dur >= 1.0)
+            and (not self._fpv_lost_exit_sent)
+            and self.worker.isRunning()
+            and (self.latest_appr is not None)
+            and (self.latest_appr.mode == 2)
+        ):
+            self._fpv_lost_exit_sent = True
+            self.worker.enqueue_approach_cmd(
+                proto.APPROACH_OP_EXIT,
+                custom_log="⚠ [上位机监督] FPV 视频丢失 >1.0s -> 自动经 HC-12 下发 0x30=0 退出趋近（不自动重进）",
+            )
+            self.lbl_video_watch.setText("图传监督: 已发 0x30=0 退出趋近")
+            self.lbl_video_watch.setStyleSheet("color:#F43F5E;font-family:Consolas,monospace;font-weight:bold;")
+            self._sync_fpv_hud()
 
     # ==================== HC-12 串口与连接控制 ====================
     def _refresh_ports(self) -> None:
@@ -1034,6 +1390,43 @@ class ChassisFpvHmiWindow(QMainWindow):
         self._refresh_action_ui()
         self.worker.enqueue_mode(fusion_mode)
 
+    def _trigger_approach_cmd(self, op: int) -> None:
+        if not self._ensure_connected():
+            return
+        if op in (proto.APPROACH_OP_ENTER, proto.APPROACH_OP_EXIT):
+            if self.chk_wasd.isChecked():
+                self.chk_wasd.setChecked(False)
+            self._abort_script_queue(f"发送模式二指令 0x30={op}")
+            msg = self.tracker.abort(f"发送模式二指令 0x30={op}")
+            if msg:
+                self.append_log("WARN", msg)
+            self._refresh_action_ui()
+            if op == proto.APPROACH_OP_ENTER:
+                self._fpv_lost_exit_sent = False
+                self._gimbal_pressed.clear()
+                self._gimbal_ctrl_src = "AUTO_FOLLOW"
+                self._refresh_gimbal_ui()
+        self.worker.enqueue_approach_cmd(op)
+
+    def _on_approach_telemetry(self, atlm: proto.TelemetryApproachExt) -> None:
+        self.latest_appr = atlm
+        align_str = "已对准" if atlm.yaw_aligned else "未对准"
+        self.lbl_appr_mode.setText(
+            f"模式: {atlm.mode_name} | 状态: {atlm.state_name} | 故障: {atlm.fault_name}"
+        )
+        if atlm.fault != 0:
+            self.lbl_appr_mode.setStyleSheet("color:#F43F5E;font-family:Consolas,monospace;font-weight:bold;")
+        elif atlm.mode == 2:
+            self.lbl_appr_mode.setStyleSheet("color:#10B981;font-family:Consolas,monospace;font-weight:bold;")
+        else:
+            self.lbl_appr_mode.setStyleSheet("color:#00E5FF;font-family:Consolas,monospace;font-weight:bold;")
+
+        self.lbl_appr_vals.setText(
+            f"YawErr: {atlm.yaw_err_deg:+.2f}°({align_str}) | Area: {atlm.target_area} | "
+            f"vx: {atlm.vx_cmd_mps:+.3f} m/s | ω: {atlm.omega_cmd_rads:+.3f} rad/s"
+        )
+        self._sync_fpv_hud()
+
     def _trigger_timeout_test(self) -> None:
         if not self._ensure_connected():
             return
@@ -1048,6 +1441,7 @@ class ChassisFpvHmiWindow(QMainWindow):
         self._wasd_pressed.clear()
         self._wasd_moving = False
         self._last_wasd_cmd = (0.0, 0.0)
+        self._gimbal_pressed.clear()
         self._abort_script_queue(f"紧急停车 ({source})")
         msg = self.tracker.abort(f"紧急停车 ({source})")
         if msg:
@@ -1089,6 +1483,7 @@ class ChassisFpvHmiWindow(QMainWindow):
         self.latest_tlm = tlm
         self._last_rtt_ms = float(stats.get("rtt_ms", 0.0))
         self._last_hz = float(stats.get("hz", 0.0))
+        self._last_loss_pct = float(stats.get("loss_pct", 0.0))
         now_s = time.monotonic()
 
         # 同步车端位姿到 Mock 图传线程（仅更新只读元组，零阻塞）

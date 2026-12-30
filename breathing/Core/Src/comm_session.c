@@ -6,6 +6,8 @@
 #include "control.h"
 #include "imu.h"
 #include "approach.h"
+#include "follow.h"
+#include "gimbal.h"
 #include "main.h"
 
 /* Watch 可观测通信状态变量 */
@@ -100,7 +102,7 @@ static void Comm_BuildApproachTelemetryPayload(uint8_t *out_payload)
     (void)Comm_PackTelemetryApproach(out_payload, &atlm);
 }
 
-static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
+static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup, uint8_t was_timed_out)
 {
     uint8_t is_pure_poll;
 
@@ -120,8 +122,9 @@ static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
         return;
     }
 
-    /* ★ 单一司机规则：除纯查询 CMD_POLL 与 0x30(QUERY) 外，任何新指令到达先统一 Abort 当前动作 */
+    /* ★ 单一司机规则：除纯查询 CMD_POLL、0x30(QUERY) 与纯云台看路 0x32 外，任何底盘新指令到达先统一 Abort 当前动作 */
     is_pure_poll = ((rx->type == COMM_TYPE_CMD_POLL) ||
+                    (rx->type == COMM_TYPE_CMD_GIMBAL_MANUAL) ||
                     ((rx->type == COMM_TYPE_CMD_VISUAL_APPROACH) &&
                      (rx->data_len == COMM_LEN_CMD_VISUAL_APPROACH) &&
                      (rx->data[0] == COMM_APPROACH_OP_QUERY))) ? 1U : 0U;
@@ -207,10 +210,41 @@ static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
                 }
                 else if (cmd_appr.op == COMM_APPROACH_OP_ENTER)
                 {
+                    Follow_ExitManualLook();
                     commEmergencyStopFlag = 0U;
                     (void)Approach_RequestEnter();
                 }
                 /* COMM_APPROACH_OP_QUERY(2)：仅回传 0x31 遥测，不改模式、不自动重进 */
+            }
+            break;
+        }
+
+        case COMM_TYPE_CMD_GIMBAL_MANUAL:
+        {
+            Comm_CmdGimbalManual_t cmd_gim;
+            if (Comm_UnpackCmdGimbalManual(rx->data, rx->data_len, &cmd_gim) != 0U)
+            {
+                /*
+                 * S7-06 硬安全优先：
+                 *   1. 急停 / 400ms超时 / 模式二安全锁存 / 模式二运行中 / 任一轴GIMBAL_LOST 一律拒收；
+                 *   2. 绝不清除 commEmergencyStopFlag（方案 A 仅由底盘恢复指令清除）。
+                 */
+                if ((commEmergencyStopFlag != 0U) ||
+                    (commTimedOutFlag != 0U) ||
+                    (was_timed_out != 0U) ||
+                    (Approach_IsSafetyLatched() != 0U) ||
+                    (Approach_IsActive() != 0U) ||
+                    (Gimbal_Yaw_GetState() == GIMBAL_LOST) ||
+                    (Gimbal_Pitch_GetState() == GIMBAL_LOST))
+                {
+                    break;
+                }
+                if (cmd_gim.op <= COMM_GIMBAL_MANUAL_OP_ABS)
+                {
+                    (void)Follow_SetManualTarget(cmd_gim.op,
+                                                 (float)cmd_gim.yaw_01deg * 0.1f,
+                                                 (float)cmd_gim.pitch_01deg * 0.1f);
+                }
             }
             break;
         }
@@ -248,6 +282,7 @@ void Comm_Session_Update1ms(void)
     if (Comm_Uart_PopFrame(&rx, &frame_tick) != 0U)
     {
         uint8_t is_dup = 0U;
+        uint8_t was_timed_out = commTimedOutFlag;
 
         commLinkActive = 1U;
         commTimedOutFlag = 0U;
@@ -282,7 +317,7 @@ void Comm_Session_Update1ms(void)
             }
         }
 
-        Comm_ExecuteCommand(&rx, is_dup);
+        Comm_ExecuteCommand(&rx, is_dup, was_timed_out);
 
         /*
          * 半双工主从应答：

@@ -1,6 +1,13 @@
 #include "gimbal.h"
 #include "tim.h"
 
+/* S6-04 W3-Step2：单步收敛至已验证双轴不丢步边界（限幅固定 ±60.0° 不变，gimbal.h 与 Pitch 安全常量零改动）
+ *   回退基线：GIMBAL_PULSE_ARR_FOLLOW = 11U（417 步/秒）
+ *   W3-Step1：10U（455 步/秒，+9.1%，11:53:24 编译 0 Error/0 Warning，实车丝滑通过）
+ *   W3-Step2：9U （500 步/秒，+20.0%，严格 == GIMBAL_PULSE_ARR_CRUISE=9U 不突破不丢步边界）
+ */
+#define GIMBAL_FOLLOW_ARR_ACTIVE  9U
+
 /* ===================== G03B 异步脉冲通道定义（TIM6=Yaw, TIM7=Pitch） ===================== */
 typedef enum
 {
@@ -592,7 +599,7 @@ void Gimbal_Yaw_SetTargetDeg(float deg)
     {
       expect_steps = 1U;
     }
-    tgt_arr = (expect_steps <= 30U) ? GIMBAL_PULSE_ARR_FOLLOW : GIMBAL_PULSE_ARR_CRUISE;
+    tgt_arr = (expect_steps <= 30U) ? GIMBAL_FOLLOW_ARR_ACTIVE : GIMBAL_PULSE_ARR_CRUISE;
 
     /* 若正在向相反方向发脉冲，立即停掉旧批以便下一拍立刻反向软启动 */
     if ((s_yaw_pulse.busy != 0U) && (s_yaw_pulse.dir != new_dir))
@@ -710,7 +717,7 @@ Gimbal_State_t Gimbal_Yaw_Update(void)
   {
     need_steps = 1U;
   }
-  tgt_arr = (need_steps <= 30U) ? GIMBAL_PULSE_ARR_FOLLOW : GIMBAL_PULSE_ARR_CRUISE;
+  tgt_arr = (need_steps <= 30U) ? GIMBAL_FOLLOW_ARR_ACTIVE : GIMBAL_PULSE_ARR_CRUISE;
 
   remain_budget = s_step_budget - s_steps_sent;
   if (need_steps > remain_budget)
@@ -827,7 +834,7 @@ void Gimbal_Pitch_SetTargetDeg(float deg)
     {
       expect_steps = 1U;
     }
-    tgt_arr = (expect_steps <= 30U) ? GIMBAL_PULSE_ARR_FOLLOW : GIMBAL_PULSE_ARR_CRUISE;
+    tgt_arr = (expect_steps <= 30U) ? GIMBAL_FOLLOW_ARR_ACTIVE : GIMBAL_PULSE_ARR_CRUISE;
 
     if ((s_pitch_pulse.busy != 0U) && (s_pitch_pulse.dir != new_dir))
     {
@@ -960,7 +967,7 @@ Gimbal_State_t Gimbal_Pitch_Update(void)
   {
     need_steps = 1U;
   }
-  tgt_arr = (need_steps <= 30U) ? GIMBAL_PULSE_ARR_FOLLOW : GIMBAL_PULSE_ARR_CRUISE;
+  tgt_arr = (need_steps <= 30U) ? GIMBAL_FOLLOW_ARR_ACTIVE : GIMBAL_PULSE_ARR_CRUISE;
 
   remain_budget = s_pitch_budget - s_pitch_steps_sent;
   if (need_steps > remain_budget)

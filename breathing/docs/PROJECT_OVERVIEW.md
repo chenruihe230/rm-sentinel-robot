@@ -7,7 +7,8 @@
 1. 四轮差速底盘
 2. 二维云台与视觉跟随
 3. 激光瞄准指示（独立小任务）
-4. 激光雷达自主导航与整机任务
+4. WiFi FPV 观察与视觉自主趋近
+5. 激光雷达自主导航与整机任务
 
 项目根目录：
 
@@ -30,6 +31,7 @@ AI_COLLAB\PLAN_STAGE_02.md
 AI_COLLAB\PLAN_STAGE_04.md
 AI_COLLAB\PLAN_STAGE_05.md
 AI_COLLAB\PLAN_STAGE_06.md
+AI_COLLAB\PLAN_STAGE_07.md
 AI_COLLAB\ACCEPTANCE\STAGE_01.md
 AI_COLLAB\ACCEPTANCE\STAGE_02.md
 AI_COLLAB\ACCEPTANCE\STAGE_03.md
@@ -40,8 +42,9 @@ AI_COLLAB\ACCEPTANCE\STAGE_03.md
 ```text
 阶段 1/2/3：完成并收官
 阶段 4：正式融合完成，Closed with Known Limitations
-阶段 5：YOLO、OLED 精简、视觉自主趋近，完成并正式收口
-阶段 6：部署与稳健性优化，已获人类批准启动
+阶段 5：YOLO、OLED 精简、视觉自主趋近，完成并收口
+阶段 6：部署与稳健性优化，完成并正式收口
+阶段 7：视觉目标稳健性与 WiFi FPV 融合，已规划待人类批准启动
 ```
 
 ## 2. 总体架构
@@ -49,10 +52,10 @@ AI_COLLAB\ACCEPTANCE\STAGE_03.md
 ```text
 MaixCAM / 激光雷达 / GPS（远期）
               ↓
-上位机 / Raspberry Pi 5
-  视觉、展示、导航、任务决策
+上位机 / Raspberry Pi 5 / WiFi FPV HMI
+  视觉观察、展示、导航、任务决策
               ↓
-HC-12 / UART / 后续高速链路
+HC-12 / UART / WiFi / 后续高速链路
               ↓
 STM32F407 主工程 breathing
   四轮 PID、运动学、IMU、云台、视觉、趋近、安全
@@ -62,11 +65,11 @@ STM32F407 主工程 breathing
 
 职责边界：
 
-- 主工程 `breathing` 负责整车实时控制和安全。
+- 主工程 `breathing` 负责实时控制和安全。
 - 云台板内控制器负责步进位置闭环，F407 不重写云台位置 PID。
 - 反重力带用户实现；WorkBuddy 派单和收口；Codex 做阶段末规划与正式文档。
 - 人类负责批准启动、硬件、接线、CubeMX、编译下载和实车签收。
-- 阶段 6 已获人类批准启动，必须按 `AI_COLLAB\PLAN_STAGE_06.md` 门禁逐步实施。
+- 阶段 7 未获人类批准前，不派实现单、不改代码或 `.ioc`。
 
 ## 3. 主工程硬件与标定
 
@@ -131,25 +134,34 @@ PID 输出：-100～+100
 上电默认停车
 ```
 
-云台、视觉与趋近：
+云台与视觉：
 
 ```text
 TIM6/TIM7 异步步进和流式续帧
 P1：TIM6/7=1、EXTI0/1=2、SysTick=3、USART3/DMA=4、USART1=5
 I2C1 400kHz + OLED_RefreshPage + 门控
 Gimbal_IsSafeForBlockingIO()
-MaixCAM Pro NPU YOLO red 模型
+YOLO v3 model_340040 + maixcam_yolo_uart_v3.py
 双轴视觉跟随
 approach.h/.c 视觉自主趋近
-唯一底盘入口 Chassis_SetVelocity()
 ```
 
-模式二硬护栏：
+云台跟随：
 
 ```text
-0 ≤ vx ≤ 0.20 m/s
-|omega| ≤ 0.50 rad/s
-禁止倒车
+KP_YAW/PITCH=0.10 / KD=0.22
+Yaw ±60°
+Pitch ±45°
+GIMBAL_FOLLOW_ARR_ACTIVE=9U，500 步/s
+```
+
+模式二：
+
+```text
+死区 6.0°/9.0°
+SlewVx=0.80 m/s²、SlewOmega=3.00 rad/s²
+现行候选硬护栏：0≤vx≤0.25m/s、|omega|≤0.65rad/s、禁倒车
+默认硬护栏：0≤vx≤0.20m/s、|omega|≤0.50rad/s、禁倒车
 上电默认 GIMBAL_ONLY
 仅人工 0x30=1 进入 VISUAL_APPROACH
 ```
@@ -175,82 +187,71 @@ Chassis_ForceStop() + Gimbal_SafeHoldCurrent() + 不自动重进
 
 ### 阶段 4：云台与视觉正式融合（完成，带已知限制）
 
-### 阶段 5：YOLO、OLED 精简与视觉自主趋近（完成并收口）
+### 阶段 5：YOLO、OLED 精简与视觉自主趋近（完成）
 
-阶段 5 已交付：
+### 阶段 6：部署与稳健性优化（完成并收口）
+
+阶段 6 成果：
 
 ```text
-MaixCAM Pro NPU YOLO red 模型，12B 帧与 STM32 通信层零改
-L4 静态四方向、NO_TGT、TIMOUT、GIMBAL_LOST 补测
-OLED 通信/安全页与视觉/云台页
-approach.h/.c 视觉自主趋近
-0x30 CMD_VISUAL_APPROACH / 0x31 TELEMETRY_APPROACH
-9/9 故障统一安全退出
-全车满载联合回归
-Codex 验收 10/10 全过
+MaixCAM 既有脱机自启确认
+L6 逆光 10%→100%
+L7 中心慢摆治理
+Yaw 跟随速度 417→500 步/s
+模式二死区 6°/9°
+硬护栏经安全论证和人类双重批准启用 0.25/0.65
+默认 0.20/0.50 版本和独立标签可一键回退
+全车联合回归通过
+Codex 验收 11/11 全过
 ```
 
 最终冻结基线：
 
 ```text
-15 个手动 .c：原 14 个 + approach.c
-breathing.hex：101,346 bytes
-breathing.axf：1,101,892 bytes
-时间：2026-12-29 11:54:57
+15 个手动 .c
+breathing.hex：101,240 bytes
+breathing.axf：1,101,956 bytes
+时间：2026-12-30 16:05:35
 Keil：0 Error / 0 Warning
 ```
 
-### 阶段 6：部署与稳健性优化（已批准启动）
-
-详见 `AI_COLLAB\PLAN_STAGE_06.md`：
+护栏回退路径：
 
 ```text
-S6-00：基线冻结和批准
-S6-01：MaixCAM 现有自启确认与回归
-S6-02：L6 强背光数据与模型重训
-S6-03：L7 中心 Yaw 慢摆治理
-S6-04：Yaw 限幅和跟随速度优化
-S6-05：模式二死区优化
-S6-06：模式二硬护栏安全论证与候选版本
-S6-07：全车联合回归
+APPROACH_GUARDRAIL_CANDIDATE_EN=0 重编
+或烧录 backups\s6-05-default-020-050\ 默认 hex
+Git 标签：s6-05-default-guardrail
 ```
 
-## 6. 阶段 6 决策
+### 阶段 7：视觉目标稳健性与 WiFi FPV 融合（已规划，待批准）
 
-优先级：
+详见 `AI_COLLAB\PLAN_STAGE_07.md`：
 
 ```text
-P0：确认并回归 MaixCAM 现有脱机自启能力
-P1：L6 逆光数据与模型重训
-P1：L7 中心 Yaw 慢摆治理
-P2：Yaw 限幅与跟随速度提升
-P2：模式二死区优化
-P3：模式二硬护栏放宽，必须单独安全论证
+S7-00：基线冻结和批准
+S7-01：L8 无手静置红牌数据与模型重训
+S7-02：FPV 独立链路、带宽和延迟
+S7-03：FPV/YOLO/视觉串口共存与 EMI
+S7-04：HMI 模式二 0x30/0x31 融合
+S7-05：全车联合回归
 ```
 
-执行原则：
+## 6. 阶段 7 架构决策
 
 ```text
-先建立可重复部署
-再改善感知
-再优化跟踪
-最后才触碰安全边界
-```
-
-硬约束：
-
-```text
-L1/L2 保持不变
-模式二硬护栏默认不放宽
-任何护栏放宽必须先有安全论证和人类单独批准
-12B 视觉帧、旧命令、15 个手动 .c 和安全链不得回退
+L8 优先于 FPV：先解决无手静置目标漏检
+WiFi FPV 是观察链路，不是实时控制链路
+0x30/0x31 和 CMD_STOP 继续走 HC-12/USART1
+YOLO 12B 帧继续走 USART3/DMA
+MaixCAM：YOLO/UART 优先，MJPEG 后台单槽最新帧
+FPV 初始目标：640×360、15fps、单客户端、延迟目标≤300ms
+视频断流不得直接驱动执行器
+视频丢失超过 1s 时，HMI 建议发送 0x30=0 退出趋近，STM32 安全链独立保持
 ```
 
 ## 7. 后续阶段
 
-### 阶段 6：部署与稳健性优化（已批准启动）
-
-按 `AI_COLLAB\PLAN_STAGE_06.md` 执行。
+### 阶段 7：视觉目标稳健性与 WiFi FPV 融合（待批准）
 
 ### 激光瞄准指示
 
@@ -260,7 +261,7 @@ L1/L2 保持不变
 CMD_STOP / 目标丢失 / 通信超时均关闭
 ```
 
-不混入阶段 6 调优，不做实体发射机构。
+不混入阶段 7，不做实体发射机构。
 
 ### 激光雷达与自主导航
 
@@ -296,15 +297,13 @@ GPS/RTK：室外全局定位需求出现后接入
 ## 9. 协作红线
 
 ```text
-阶段 6 未获人类批准前，不派实现单、不改代码或 .ioc
+阶段 7 未获人类批准前，不派实现单、不改代码或 .ioc
 同一文件同一时间只能有一个模型修改
 每个开发任务必须限定文件范围
 L1/L2 和全部安全常量不得随意修改
-模式二硬护栏未批准不得放宽
+任何进一步放宽硬护栏必须重新安全论证并经人类单独批准
 12B 视觉帧和旧通信协议不得随意改变
+FPV 不得进入实时控制闭环
 实车测试由人类签收，仿真数据不得替代实车结论
 不做实体发射机构
 ```
-
-
-

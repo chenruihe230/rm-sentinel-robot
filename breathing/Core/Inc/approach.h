@@ -20,9 +20,23 @@ extern "C" {
 
 #include <stdint.h>
 
-/* ===================== 硬安全上限护栏（不可超越） ===================== */
-#define APPROACH_HARD_MAX_VX_MPS        0.20f   /* 首版纵向线速度硬上限 (m/s)，且严格 vx >= 0 */
-#define APPROACH_HARD_MAX_OMEGA_RADS    0.50f   /* 首版转向角速度硬上限 (rad/s) */
+/* ===================== 硬安全上限护栏（不可超越，支持编译期一键切换默认/候选版） ===================== */
+/* S6-06 W3 编译期候选开关（默认 0.20/0.50 完整保留在 #else 与备份 s6-05-default-guardrail 中）：
+ *   0 = 默认冻结硬护栏（0 <= vx <= 0.20 m/s, |omega| <= 0.50 rad/s，严格禁倒车）
+ *   1 = 人类单独批准的第一步候选版（0 <= vx <= 0.25 m/s, |omega| <= 0.65 rad/s，严格禁倒车，斜率不变）
+ *   一键回退：将本宏改为 0 重编，或直接烧录 backups\s6-05-default-020-050\breathing_s6_05_default_020_050.hex
+ */
+#ifndef APPROACH_GUARDRAIL_CANDIDATE_EN
+#define APPROACH_GUARDRAIL_CANDIDATE_EN 1
+#endif
+
+#if (APPROACH_GUARDRAIL_CANDIDATE_EN != 0)
+#define APPROACH_HARD_MAX_VX_MPS        0.25f   /* S6-06 W3 候选第一步纵向线速度硬上限 (m/s)，严格 vx >= 0 禁倒车 */
+#define APPROACH_HARD_MAX_OMEGA_RADS    0.65f   /* S6-06 W3 候选第一步转向角速度硬上限 (rad/s) */
+#else
+#define APPROACH_HARD_MAX_VX_MPS        0.20f   /* 首版默认纵向线速度硬上限 (m/s)，严格 vx >= 0 禁倒车 */
+#define APPROACH_HARD_MAX_OMEGA_RADS    0.50f   /* 首版默认转向角速度硬上限 (rad/s) */
+#endif
 #define APPROACH_CTRL_PERIOD_MS         20U     /* 车端本地趋近控制周期 20ms (50Hz) */
 
 /* ===================== 实车空旷地面标定参数（Watch 可在线微调，受硬上限护栏约束） ===================== */
@@ -35,14 +49,14 @@ extern "C" {
  */
 #define APPROACH_DEFAULT_YAW_SIGN       (1.0f)  /* +1: 实车标定确认——云台左偏(+deg)->底盘左转(+omega) */
 #define APPROACH_DEFAULT_KP_YAW         1.35f   /* 转向比例增益 (rad/s per rad) */
-#define APPROACH_DEFAULT_OMEGA_MAX      0.50f   /* 转向角速度工作上限 (= 0.50 rad/s 首版硬护栏) */
+#define APPROACH_DEFAULT_OMEGA_MAX      APPROACH_HARD_MAX_OMEGA_RADS /* 转向角速度工作上限（跟随当前硬护栏：默认 0.50 / 候选 0.65 rad/s） */
 #define APPROACH_DEFAULT_OMEGA_MIN      0.14f   /* 克服地面轮阻最小有效转向角速度 (rad/s) */
-#define APPROACH_DEFAULT_YAW_DEAD_DEG   3.5f    /* 转向进入死区阈值 (deg) */
-#define APPROACH_DEFAULT_YAW_WAKE_DEG   5.5f    /* 转向离开死区滞回阈值 (deg) */
+#define APPROACH_DEFAULT_YAW_DEAD_DEG   6.0f    /* 转向进入死区阈值 (deg)，S6-05 优化（原 3.5f，严格 Wake > Dead） */
+#define APPROACH_DEFAULT_YAW_WAKE_DEG   9.0f    /* 转向离开死区滞回阈值 (deg)，S6-05 优化（原 5.5f，减少轻微晃动微调） */
 #define APPROACH_DEFAULT_YAW_ALIGN_DEG  18.0f   /* 允许前进的最大 Yaw 未对准角 (deg)，未对准 vx=0 */
 #define APPROACH_DEFAULT_YAW_LOSE_DEG   24.0f   /* 前进中退回纯转向对准的滞回角 (deg) */
 
-#define APPROACH_DEFAULT_VX_CRUISE      0.20f   /* 远距趋近巡航速度 (= 0.20 m/s 首版硬护栏，严禁倒车) */
+#define APPROACH_DEFAULT_VX_CRUISE      APPROACH_HARD_MAX_VX_MPS     /* 远距趋近巡航速度（跟随当前硬护栏：默认 0.20 / 候选 0.25 m/s，严禁倒车） */
 #define APPROACH_DEFAULT_VX_CRAWL       0.11f   /* 近距减速蠕行速度下限 (m/s) */
 #define APPROACH_DEFAULT_AREA_SLOW      6000U   /* AREA_APPROACH_THRESHOLD：进入减速靠近区 (px^2) */
 #define APPROACH_DEFAULT_AREA_STOP      11000U  /* AREA_STOP_THRESHOLD：到位停车保持阈值 (px^2) */

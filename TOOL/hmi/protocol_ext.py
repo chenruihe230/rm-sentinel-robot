@@ -25,8 +25,45 @@ TYPE_CMD_STOP = base_proto.TYPE_CMD_STOP
 TYPE_CMD_MODE = base_proto.TYPE_CMD_MODE
 TYPE_CMD_ACTION = 0x05
 TYPE_TELEMETRY = base_proto.TYPE_TELEMETRY
+TYPE_CMD_VISUAL_APPROACH = 0x30
+TYPE_TELEMETRY_APPROACH = 0x31
 
 LEN_CMD_ACTION = 3
+LEN_CMD_VISUAL_APPROACH = 1
+LEN_TELEMETRY_APPROACH = 12
+
+# 0x30 CMD_VISUAL_APPROACH 操作码定义
+APPROACH_OP_EXIT = 0x00   # 退出趋近
+APPROACH_OP_ENTER = 0x01  # 人工请求进入趋近
+APPROACH_OP_QUERY = 0x02  # 仅查询 0x31 遥测（不改模式、不自动重进）
+
+APPROACH_MODE_NAMES = {
+    0: "MANUAL",
+    1: "GIMBAL_ONLY",
+    2: "VISUAL_APPROACH",
+}
+
+APPROACH_STATE_NAMES = {
+    0: "IDLE",
+    1: "ALIGNING(转向对准)",
+    2: "CRUISE(缓慢前进)",
+    3: "SLOWDOWN(减速靠近)",
+    4: "HOLD_POS(到位保持)",
+    5: "FAULT_EXIT(安全退出)",
+}
+
+APPROACH_FAULT_NAMES = {
+    0: "NONE",
+    1: "CMD_STOP(急停)",
+    2: "COMM_TIMEOUT(400ms断链)",
+    3: "VISION_TIMEOUT(视觉超时)",
+    4: "NO_TGT(持续丢目标)",
+    5: "GIMBAL_LOST(云台丢步)",
+    6: "IMU_UNAVAIL(IMU离线)",
+    7: "CHASSIS_FAULT(底盘拒绝)",
+    8: "OUT_OF_RANGE(角度/面积越界)",
+    9: "MANUAL_TAKEOVER(人工接管)",
+}
 
 # 动作 ID 定义（与 STM32 comm_actions.h 严格对齐）
 ACTION_MOVE_MM = 0x01     # 前进/后退 (mm, int16, 负=后退，v3 带梯形加减速)
@@ -51,10 +88,14 @@ TYPE_NAMES = {
     TYPE_CMD_MODE: "CMD_MODE(0x04)",
     TYPE_CMD_ACTION: "CMD_ACTION(0x05)",
     TYPE_TELEMETRY: "TELEMETRY(0x10)",
+    TYPE_CMD_VISUAL_APPROACH: "CMD_VISUAL_APPROACH(0x30)",
+    TYPE_TELEMETRY_APPROACH: "TELEMETRY_APPROACH(0x31)",
 }
 
 EXT_EXPECTED_DATA_LEN = dict(base_proto.EXPECTED_DATA_LEN)
 EXT_EXPECTED_DATA_LEN[TYPE_CMD_ACTION] = LEN_CMD_ACTION
+EXT_EXPECTED_DATA_LEN[TYPE_CMD_VISUAL_APPROACH] = LEN_CMD_VISUAL_APPROACH
+EXT_EXPECTED_DATA_LEN[TYPE_TELEMETRY_APPROACH] = LEN_TELEMETRY_APPROACH
 
 
 @dataclass
@@ -76,6 +117,26 @@ class TelemetryExt:
     fusion_mode: int
     drop_count: int
     timeout_count: int
+
+
+@dataclass
+class TelemetryApproachExt:
+    mode: int
+    mode_name: str
+    state: int
+    state_name: str
+    fault: int
+    fault_name: str
+    flags: int
+    yaw_aligned: bool
+    target_valid: bool
+    imu_ok: bool
+    gimbal_ok: bool
+    safety_hold: bool
+    yaw_err_deg: float
+    target_area: int
+    vx_cmd_mps: float
+    omega_cmd_rads: float
 
 
 def crc8(data: bytes) -> int:
@@ -102,6 +163,42 @@ def unpack_cmd_action(data: bytes) -> Optional[tuple]:
         return None
     aid, param = struct.unpack("<Bh", data)
     return aid, param
+
+
+def pack_cmd_approach(op: int) -> bytes:
+    """打包 CMD_VISUAL_APPROACH (0x30, 1B)：0=退出, 1=进入, 2=纯查询。"""
+    return struct.pack("<B", op & 0xFF)
+
+
+def unpack_cmd_approach(data: bytes) -> Optional[int]:
+    if len(data) != LEN_CMD_VISUAL_APPROACH:
+        return None
+    return struct.unpack("<B", data)[0]
+
+
+def unpack_telemetry_approach(data: bytes) -> Optional[TelemetryApproachExt]:
+    """解包 12B TELEMETRY_VISUAL_APPROACH (0x31)。"""
+    if len(data) != LEN_TELEMETRY_APPROACH:
+        return None
+    mode, state, fault, flags, yaw_001, area, vx_mm, w_mrad = struct.unpack("<BBBBhHhh", data)
+    return TelemetryApproachExt(
+        mode=mode,
+        mode_name=APPROACH_MODE_NAMES.get(mode, f"0x{mode:02X}"),
+        state=state,
+        state_name=APPROACH_STATE_NAMES.get(state, f"0x{state:02X}"),
+        fault=fault,
+        fault_name=APPROACH_FAULT_NAMES.get(fault, f"0x{fault:02X}"),
+        flags=flags,
+        yaw_aligned=bool(flags & 0x01),
+        target_valid=bool(flags & 0x02),
+        imu_ok=bool(flags & 0x04),
+        gimbal_ok=bool(flags & 0x08),
+        safety_hold=bool(flags & 0x10),
+        yaw_err_deg=yaw_001 * 0.01,
+        target_area=area,
+        vx_cmd_mps=vx_mm / 1000.0,
+        omega_cmd_rads=w_mrad / 1000.0,
+    )
 
 
 def build_frame_ext(msg_type: int, seq: int, data: bytes = b"") -> bytes:
@@ -259,6 +356,20 @@ def format_frame_breakdown(raw: bytes) -> str:
         elif msg_type == TYPE_CMD_VEL and len(data) == 4:
             vx_mm, w_mrad = struct.unpack("<hh", data)
             lines.append(f"速度解析: vx={vx_mm} mm/s ({vx_mm/1000:.3f} m/s), omega={w_mrad} mrad/s ({w_mrad/1000:.3f} rad/s)")
+        elif msg_type == TYPE_CMD_VISUAL_APPROACH and len(data) == LEN_CMD_VISUAL_APPROACH:
+            op = data[0]
+            op_str = {0: "退出趋近(0)", 1: "进入趋近(1)", 2: "查询0x31遥测(2)"}.get(op, f"0x{op:02X}")
+            lines.append(f"趋近指令解析: op={op_str}")
+        elif msg_type == TYPE_TELEMETRY_APPROACH and len(data) == LEN_TELEMETRY_APPROACH:
+            atlm = unpack_telemetry_approach(data)
+            if atlm is not None:
+                lines.append(
+                    f"趋近遥测(0x31): mode={atlm.mode_name} state={atlm.state_name} fault={atlm.fault_name}"
+                )
+                lines.append(
+                    f"  yawErr={atlm.yaw_err_deg:+.2f}°(aligned={atlm.yaw_aligned}) area={atlm.target_area} "
+                    f"vxCmd={atlm.vx_cmd_mps:+.3f}m/s omegaCmd={atlm.omega_cmd_rads:+.3f}rad/s flags=0x{atlm.flags:02X}"
+                )
 
     return "\n".join(lines)
 
@@ -284,6 +395,18 @@ def self_test_ext() -> dict:
     r_aid, r_param = unpack_cmd_action(parsed_rst.data)
     assert r_aid == ACTION_RESET_ODOM and r_param == 0
     base_res["cmd_action_reset_odom_hex"] = rst_frame.hex(" ").upper()
+
+    # 3) 测试 S5-04 新增 0x30 CMD_VISUAL_APPROACH 与 0x31 TELEMETRY_APPROACH
+    appr_enter = build_frame_ext(TYPE_CMD_VISUAL_APPROACH, 9, pack_cmd_approach(APPROACH_OP_ENTER))
+    p_appr = parse_frame_ext(appr_enter)
+    assert p_appr is not None and p_appr.msg_type == TYPE_CMD_VISUAL_APPROACH and unpack_cmd_approach(p_appr.data) == 1
+    raw_0x31 = struct.pack("<BBBBhHhh", 2, 2, 0, 0x0F, -1250, 3960, 140, -220)
+    f_0x31 = build_frame_ext(TYPE_TELEMETRY_APPROACH, 9, raw_0x31)
+    p_31 = parse_frame_ext(f_0x31)
+    assert p_31 is not None and p_31.msg_type == TYPE_TELEMETRY_APPROACH
+    atlm = unpack_telemetry_approach(p_31.data)
+    assert atlm is not None and atlm.mode == 2 and abs(atlm.yaw_err_deg + 12.50) < 1e-4 and atlm.target_area == 3960
+    base_res["cmd_approach_enter_hex"] = appr_enter.hex(" ").upper()
     return base_res
 
 

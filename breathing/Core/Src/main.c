@@ -29,10 +29,12 @@
 #include "oled.h"
 #include "motor.h"
 #include "control.h"
+#include "comm_uart.h"
 #include "comm_session.h"
 #include "gimbal.h"
 #include "vision.h"
 #include "follow.h"
+#include "approach.h"
 #include <stdio.h>
 /* USER CODE END Includes */
 
@@ -43,7 +45,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-/* F04 Step 3：双轴视觉跟随 + 帧同步错峰分页 OLED + 全车满载联合回归 */
+/* S5-03 OLED 精简双页（页面 0=通信与安全，页面 1=视觉与云台；分页刷新 ~3ms + 阻塞门控不变） */
 #define OLED_AUTO_SWITCH_MS      3000U
 #define OLED_REDRAW_IDLE_MS      100U
 #define OLED_REDRAW_MOVING_MS    150U
@@ -59,8 +61,8 @@
 
 /* USER CODE BEGIN PV */
 volatile int16_t  yaw_cnt         = 0;                 /* TIM8 Yaw 16 位有符号计数（严禁改无符号强转） */
-volatile uint8_t  oledAutoSwitch  = 1U;                /* 1=每 3s 自动在底盘页/视觉云台页切换；0=锁定当前页 */
-volatile uint8_t  oledCurrentPage = OLED_PAGE_CHASSIS; /* 0=底盘页，1=视觉+云台页（Watch 可随时切页） */
+volatile uint8_t  oledAutoSwitch  = 1U;                /* 1=每 3s 自动在页面0(通信安全)/页面1(视觉云台)轮换；0=锁定当前页 */
+volatile uint8_t  oledCurrentPage = OLED_PAGE_CHASSIS; /* 0=页面0(通信与安全)，1=页面1(视觉与云台)（沿用 oled.h 枚举值） */
 
 /* F03 视觉与安全停位观测入口（不开启任何跟随闭环） */
 volatile uint16_t vision_fps      = 0U;
@@ -111,114 +113,169 @@ static const char *GimbalStateShort(Gimbal_State_t st)
   return "LOST";
 }
 
-static const char *FollowBannerShort(void)
+typedef enum
 {
-  const Follow_Info_t *fi;
-  Follow_State_t fst;
+  OLED_DISP_MODE_MANUAL   = 0,
+  OLED_DISP_MODE_FOLLOW   = 1,
+  OLED_DISP_MODE_APPROACH = 2  /* S5-04 模式二视觉自主趋近预留，本单不开放切换 */
+} Oled_DisplayMode_t;
 
+static const char *Usart1StateShort(void)
+{
   if (commTimedOutFlag != 0U)
   {
-    return "COMMTO";
+    return "TIMEOUT";
   }
+  if (commLinkActive != 0U)
+  {
+    return "OK";
+  }
+  return "IDLE";
+}
+
+static const char *VisionStateShort(const Vision_Data_t *vd)
+{
+  if ((vd->valid == 0U) || (vd->state == VISION_STATE_TIMEOUT))
+  {
+    return "TIMOUT";
+  }
+  if ((vd->state == VISION_STATE_OK) && (vd->target_found != 0U))
+  {
+    return "OK";
+  }
+  return "NO_TGT";
+}
+
+static const char *ModeBannerShort(Oled_DisplayMode_t mode)
+{
+  if (mode == OLED_DISP_MODE_APPROACH)
+  {
+    return "APPROACH";
+  }
+  if (mode == OLED_DISP_MODE_FOLLOW)
+  {
+    return "FOLLOW";
+  }
+  return "MANUAL";
+}
+
+static const char *SafeBannerShort(void)
+{
   if (commEmergencyStopFlag != 0U)
   {
-    return "ESTOP ";
+    return "STOP";
   }
-
-  fi  = Follow_GetInfo();
-  fst = fi->state;
-  if (fi->pitch_inhibited != 0U)
+  if ((commTimedOutFlag != 0U) || (Approach_IsSafetyLatched() != 0U))
   {
-    return "P_INH ";
+    return "HOLD";
   }
-  if (fst == FOLLOW_STATE_FOLLOW)
-  {
-    return "FLW   ";
-  }
-  if (fst == FOLLOW_STATE_HOLD)
-  {
-    return "HOLD  ";
-  }
-  if (fst == FOLLOW_STATE_NO_TGT)
-  {
-    return "NO_TGT";
-  }
-  if (fst == FOLLOW_STATE_SAFE_HOLD)
-  {
-    return "ESTOP ";
-  }
-  return "TIMOUT";
+  return "OK";
 }
 
-/* 底盘页绘制（仅写显存 OLED_GRAM，耗时 <0.2ms；布局与融合前主工程完全一致） */
-static void OLED_DrawChassisPage(void)
+static const char *GimbalSummaryShort(void)
 {
-  uint32_t i;
+  if ((Gimbal_Yaw_GetState() == GIMBAL_LOST) ||
+      (Gimbal_Pitch_GetState() == GIMBAL_LOST))
+  {
+    return "LOST";
+  }
+  if (Follow_GetInfo()->pitch_inhibited != 0U)
+  {
+    return "INHIBIT";
+  }
+  return "OK";
+}
+
+/* S5-03 页面 0：通信与安全（仅写显存 OLED_GRAM <0.2ms；不再显示四轮 RPM/PWM/里程计） */
+static void OLED_DrawCommSafePage(void)
+{
+  const Vision_Data_t *vd = Vision_GetData();
+  const Follow_Info_t *fi = Follow_GetInfo();
+  Oled_DisplayMode_t mode;
+  unsigned long u1_err;
+  unsigned long vis_err;
+  unsigned long vis_uerr;
+
+  u1_err   = (Comm_Uart_GetRxErrorCount() > 999UL) ? 999UL : (unsigned long)Comm_Uart_GetRxErrorCount();
+  vis_err  = (vd->err_cnt > 999UL) ? 999UL : (unsigned long)vd->err_cnt;
+  vis_uerr = (vd->uart_err_cnt > 99UL) ? 99UL : (unsigned long)vd->uart_err_cnt;
+
+  if (Approach_IsActive() != 0U)
+  {
+    mode = OLED_DISP_MODE_APPROACH;
+  }
+  else if ((commEmergencyStopFlag == 0U) &&
+           (commTimedOutFlag == 0U) &&
+           (Approach_IsSafetyLatched() == 0U) &&
+           ((fi->state == FOLLOW_STATE_FOLLOW) || (fi->state == FOLLOW_STATE_HOLD)))
+  {
+    mode = OLED_DISP_MODE_FOLLOW;
+  }
+  else
+  {
+    mode = OLED_DISP_MODE_MANUAL;
+  }
 
   OLED_Clear();
-  for (i = 0U; i < MOTOR_COUNT; i++)
-  {
-    uint8_t y = (uint8_t)(i * 16U);
-    OLED_ShowString(0, y, (i == 0U) ? "M1" :
-                          (i == 1U) ? "M2" :
-                          (i == 2U) ? "M3" : "M4",
-                    OLED_SIZE_8, OLED_MODE_NORMAL);
 
-    if (Control_IsTestMode())
-    {
-      OLED_ShowSignedNum(20, y, Control_GetTotalCount(i), 8, OLED_SIZE_8);
-    }
-    else
-    {
-      OLED_ShowFloat(18, y, Control_GetSpeedRpm(i), 4, 1, OLED_SIZE_8);
-      OLED_ShowString(62, y, "RPM", OLED_SIZE_8, OLED_MODE_NORMAL);
-      OLED_ShowSignedNum(84, y, Control_GetOutputPercent(i), 4, OLED_SIZE_8);
-      OLED_ShowString(108, y, "%", OLED_SIZE_8, OLED_MODE_NORMAL);
-    }
-  }
+  OLED_ShowString(0, 0, "P0 COMM & SAFE  S5-03", OLED_SIZE_8, OLED_MODE_NORMAL);
+
+  sprintf(s_oled_buf, "U1:%-7s E:%3lu",
+          Usart1StateShort(),
+          u1_err);
+  OLED_ShowString(0, 13, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
+
+  sprintf(s_oled_buf, "VIS:%-6s F:%2u E:%3lu",
+          VisionStateShort(vd),
+          (unsigned int)((vd->fps > 99U) ? 99U : vd->fps),
+          vis_err);
+  OLED_ShowString(0, 26, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
+
+  sprintf(s_oled_buf, "MODE:%s", ModeBannerShort(mode));
+  OLED_ShowString(0, 39, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
+
+  sprintf(s_oled_buf, "SAFE:%-4s U3U:%2lu",
+          SafeBannerShort(),
+          vis_uerr);
+  OLED_ShowString(0, 52, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
 }
 
-/* F04 视觉跟随 + 云台状态页绘制（仅写显存 OLED_GRAM，耗时 <0.2ms；分页刷屏仍走 OLED_RefreshPage） */
+/* S5-03 页面 1：视觉与云台（仅写显存 OLED_GRAM <0.2ms；当前/目标角、area、CX/CY、中心偏差、云台状态） */
 static void OLED_DrawVisionGimbalPage(void)
 {
   const Vision_Data_t *vd = Vision_GetData();
-  char yt[10], yc[10], pt[10], pc[10];
-  unsigned long err_show;
-  unsigned long uerr_show;
+  const Follow_Info_t *fi = Follow_GetInfo();
+  char yc[10], yt[10], pc[10], pt[10];
 
-  FormatDeg1(yt, Gimbal_Yaw_GetTargetDeg());
   FormatDeg1(yc, Gimbal_Yaw_GetCurrDeg());
-  FormatDeg1(pt, Gimbal_Pitch_GetTargetDeg());
+  FormatDeg1(yt, Gimbal_Yaw_GetTargetDeg());
   FormatDeg1(pc, Gimbal_Pitch_GetCurrDeg());
-
-  err_show  = (vd->err_cnt > 999UL) ? 999UL : (unsigned long)vd->err_cnt;
-  uerr_show = (vd->uart_err_cnt > 99UL) ? 99UL : (unsigned long)vd->uart_err_cnt;
+  FormatDeg1(pt, Gimbal_Pitch_GetTargetDeg());
 
   OLED_Clear();
 
-  sprintf(s_oled_buf, "F05 %s %s",
-          FollowBannerShort(),
-          (commTimedOutFlag != 0U) ? "C:TO" : ((commLinkActive != 0U) ? "C:OK" : "P1"));
+  sprintf(s_oled_buf, "P1 G:%-7s F:%2u C/T",
+          GimbalSummaryShort(),
+          (unsigned int)((vd->fps > 99U) ? 99U : vd->fps));
   OLED_ShowString(0, 0, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
 
-  sprintf(s_oled_buf, "CX:%3u CY:%3u F:%2u",
-          (unsigned int)vd->cx,
-          (unsigned int)vd->cy,
-          (unsigned int)((vd->fps > 99U) ? 99U : vd->fps));
+  sprintf(s_oled_buf, "Y:%s/%s %s",
+          yc, yt, GimbalStateShort(Gimbal_Yaw_GetState()));
   OLED_ShowString(0, 13, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
 
-  sprintf(s_oled_buf, "A:%5u E:%3lu U:%2lu",
-          (unsigned int)vd->area,
-          err_show,
-          uerr_show);
+  sprintf(s_oled_buf, "P:%s/%s %s",
+          pc, pt, GimbalStateShort(Gimbal_Pitch_GetState()));
   OLED_ShowString(0, 26, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
 
-  sprintf(s_oled_buf, "Y:%s/%s %s",
-          yt, yc, GimbalStateShort(Gimbal_Yaw_GetState()));
+  sprintf(s_oled_buf, "CX:%3u CY:%3u A:%5u",
+          (unsigned int)vd->cx,
+          (unsigned int)vd->cy,
+          (unsigned int)vd->area);
   OLED_ShowString(0, 39, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
 
-  sprintf(s_oled_buf, "P:%s/%s %s",
-          pt, pc, GimbalStateShort(Gimbal_Pitch_GetState()));
+  sprintf(s_oled_buf, "DX:%+4d DY:%+4d",
+          (int)fi->dx,
+          (int)fi->dy);
   OLED_ShowString(0, 52, s_oled_buf, OLED_SIZE_8, OLED_MODE_NORMAL);
 }
 /* USER CODE END 0 */
@@ -280,9 +337,10 @@ int main(void)
   Gimbal_Yaw_ZeroInit();
   Gimbal_Pitch_ZeroInit();
 
-  /* 3. 视觉链路与双轴视觉跟随初始化（USART3 四条加固 + 竖屏 90° 映射 + 急停/超时联动） */
+  /* 3. 视觉链路、双轴视觉跟随与模式二视觉自主趋近初始化（上电默认不趋近） */
   Vision_Init();
   Follow_Init();
+  Approach_Init();
 
   /* 4. 初始化 OLED（主循环内禁用全屏 OLED_Refresh，统一改用 ~3ms 分页刷新 OLED_RefreshPage） */
   OLED_Init();
@@ -318,13 +376,16 @@ int main(void)
     vision_uart_err = vd->uart_err_cnt;
     vision_state    = (uint8_t)vd->state;
 
-    /* 3. 融合安全联动：急停(CMD_STOP) 与 400ms HC-12 超时同时锁停底盘与云台，禁止 Follow 绕过续跟 */
+    /* 3. 模式二趋近更新与安全退出链（先于 Follow_Update 执行，故障锁停期间同步禁止 Follow 续跟） */
     if (gimbalSafeStopReq != 0U)
     {
       gimbalSafeStopReq = 0U;
       Gimbal_SafeHoldCurrent();
     }
-    safety_hold = ((commTimedOutFlag != 0U) || (commEmergencyStopFlag != 0U)) ? 1U : 0U;
+    Approach_Update();
+    safety_hold = ((commTimedOutFlag != 0U) ||
+                   (commEmergencyStopFlag != 0U) ||
+                   (Approach_IsSafetyLatched() != 0U)) ? 1U : 0U;
     Follow_SetSafetyHold(safety_hold);
     Follow_Update();
 
@@ -376,7 +437,7 @@ int main(void)
         }
         else
         {
-          OLED_DrawChassisPage();
+          OLED_DrawCommSafePage();
         }
         oled_tx_page = 0U;
       }

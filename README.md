@@ -10,8 +10,8 @@
 阶段 2：运动学、里程计与 IMU           完成
 阶段 3：底盘补测与基础通信             完成
 阶段 4：云台/视觉正式融合              完成，带已知限制
-阶段 5：YOLO、OLED 精简、视觉趋近     已规划，待批准
-阶段 6：激光瞄准指示                  后续独立任务
+阶段 5：YOLO、OLED 精简、视觉趋近     完成并收口
+阶段 6：部署与稳健性优化               已批准启动
 阶段 7：激光雷达与自主导航             未开始
 阶段 8：整机任务整合                  未开始
 ```
@@ -51,6 +51,7 @@ gimbal_bench/       云台/视觉独立沙盒备份
 - [阶段 2 规划](AI_COLLAB/PLAN_STAGE_02.md)
 - [阶段 4 正式融合规划](AI_COLLAB/PLAN_STAGE_04.md)
 - [阶段 5 正式规划](AI_COLLAB/PLAN_STAGE_05.md)
+- [阶段 6 正式规划](AI_COLLAB/PLAN_STAGE_06.md)
 - [阶段 1 验收](AI_COLLAB/ACCEPTANCE/STAGE_01.md)
 - [阶段 2 验收](AI_COLLAB/ACCEPTANCE/STAGE_02.md)
 - [阶段 3 验收](AI_COLLAB/ACCEPTANCE/STAGE_03.md)
@@ -87,6 +88,7 @@ stage-02：运动学、里程计、IMU 与航向闭环
 stage-03：HC-12 通信、遥测工具与展示层
 stage-04-plan：阶段 4 融合规划与云台备份
 stage-04：云台/视觉正式融合完成
+stage-05：YOLO、OLED 精简与视觉自主趋近完成
 stage-05-plan：阶段 5 正式规划
 ```
 
@@ -100,3 +102,5 @@ PID 输出和积分必须限幅
 NO_TGT / TIMEOUT / GIMBAL_LOST 必须安全锁停
 不做实体发射机构
 ```
+
+

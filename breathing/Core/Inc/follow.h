@@ -35,6 +35,7 @@
 #define FOLLOW_MAX_YAW_DEG      60.0f    /* 跟随层 Yaw 保守限幅 ±60 deg（驱动层 ±90 deg 兜底） */
 #define FOLLOW_MAX_PITCH_DEG    60.0f    /* 跟随层 Pitch 保守限幅 ±60 deg（驱动层 ±100 deg 兜底） */
 #define FOLLOW_GLITCH_JUMP_PX   75.0f    /* STM32 侧抗单帧跳变门槛：单帧突跳 >75px 需连续 2 帧确认 */
+#define FOLLOW_PITCH_INHIBIT_EN 0        /* S5-02B：YOLO 下 38fps 时序失配且 L3 未复现，编译期禁用 F05 抬头抑制（保留代码便于回滚） */
 
 /* ===================== 跟随状态机 ===================== */
 typedef enum

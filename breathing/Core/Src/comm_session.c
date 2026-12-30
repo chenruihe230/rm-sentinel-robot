@@ -5,6 +5,7 @@
 #include "chassis.h"
 #include "control.h"
 #include "imu.h"
+#include "approach.h"
 #include "main.h"
 
 /* Watch 可观测通信状态变量 */
@@ -82,12 +83,32 @@ static void Comm_BuildLiveTelemetryPayload(uint8_t *out_payload)
     (void)Comm_PackTelemetry(out_payload, &tlm);
 }
 
+static void Comm_BuildApproachTelemetryPayload(uint8_t *out_payload)
+{
+    const Approach_Info_t *ai = Approach_GetInfo();
+    Comm_TelemetryApproach_t atlm;
+
+    atlm.mode             = (uint8_t)ai->mode;
+    atlm.state            = (uint8_t)ai->state;
+    atlm.fault            = (uint8_t)ai->fault;
+    atlm.flags            = ai->flags;
+    atlm.yaw_err_001deg   = Comm_RoundClampI16(ai->yaw_err_deg * 100.0f);
+    atlm.target_area      = ai->target_area;
+    atlm.vx_cmd_mmps      = Comm_RoundClampI16(ai->vx_cmd_mps * COMM_VEL_MMPS_PER_MPS);
+    atlm.omega_cmd_mradps = Comm_RoundClampI16(ai->omega_cmd_rads * COMM_OMEGA_MRADPS_PER_RADS);
+
+    (void)Comm_PackTelemetryApproach(out_payload, &atlm);
+}
+
 static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
 {
+    uint8_t is_pure_poll;
+
     if (rx->type == COMM_TYPE_CMD_STOP)
     {
-        /* 重复序号下 CMD_STOP 仍必须执行，安全优先（ForceStop 内含 Comm_Action_Abort） */
+        /* 重复序号下 CMD_STOP 仍必须执行，安全优先（方案 A + 退出趋近并强制双停） */
         commEmergencyStopFlag = 1U;
+        Approach_OnEmergencyStop();
         Comm_Action_Abort();
         Chassis_ForceStop();
         return;
@@ -99,8 +120,12 @@ static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
         return;
     }
 
-    /* ★ 单一司机规则：除纯查询 CMD_POLL 外，任何新指令到达先在入口统一 Abort 当前动作 */
-    if (rx->type != COMM_TYPE_CMD_POLL)
+    /* ★ 单一司机规则：除纯查询 CMD_POLL 与 0x30(QUERY) 外，任何新指令到达先统一 Abort 当前动作 */
+    is_pure_poll = ((rx->type == COMM_TYPE_CMD_POLL) ||
+                    ((rx->type == COMM_TYPE_CMD_VISUAL_APPROACH) &&
+                     (rx->data_len == COMM_LEN_CMD_VISUAL_APPROACH) &&
+                     (rx->data[0] == COMM_APPROACH_OP_QUERY))) ? 1U : 0U;
+    if (is_pure_poll == 0U)
     {
         Comm_Action_Abort();
     }
@@ -115,9 +140,18 @@ static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
             Comm_CmdVel_t cmd_vel;
             if (Comm_UnpackCmdVel(rx->data, rx->data_len, &cmd_vel) != 0U)
             {
-                float vx_mps = (float)cmd_vel.vx_mmps / COMM_VEL_MMPS_PER_MPS;
-                float omega_rads = (float)cmd_vel.omega_mradps / COMM_OMEGA_MRADPS_PER_RADS;
+                float vx_mps;
+                float omega_rads;
+                if (Approach_IsActive() != 0U)
+                {
+                    /* Codex §5.6：趋近中收到人工速度接管，立即执行双停并退出趋近 */
+                    Approach_OnManualTakeover();
+                    break;
+                }
+                vx_mps = (float)cmd_vel.vx_mmps / COMM_VEL_MMPS_PER_MPS;
+                omega_rads = (float)cmd_vel.omega_mradps / COMM_OMEGA_MRADPS_PER_RADS;
                 commEmergencyStopFlag = 0U;
+                Approach_NotifyManualCommand();
                 Chassis_SetVelocity(vx_mps, omega_rads);
             }
             break;
@@ -128,8 +162,14 @@ static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
             Comm_CmdMode_t cmd_mode;
             if (Comm_UnpackCmdMode(rx->data, rx->data_len, &cmd_mode) != 0U)
             {
+                if (Approach_IsActive() != 0U)
+                {
+                    Approach_OnManualTakeover();
+                    break;
+                }
                 /* S3-02 约定：CMD_MODE 只写 chassisYawFusionMode(0/1)，绝不碰 chassisHeadingMode */
                 commEmergencyStopFlag = 0U;
+                Approach_NotifyManualCommand();
                 chassisYawFusionMode = (cmd_mode.fusion_mode != 0U) ? 1U : 0U;
             }
             break;
@@ -140,11 +180,37 @@ static void Comm_ExecuteCommand(const Comm_Frame_t *rx, uint8_t is_dup)
             Comm_CmdAction_t cmd_act;
             if (Comm_UnpackCmdAction(rx->data, rx->data_len, &cmd_act) != 0U)
             {
+                if (Approach_IsActive() != 0U)
+                {
+                    Approach_OnManualTakeover();
+                    break;
+                }
                 if (cmd_act.action_id != COMM_ACTION_STOP)
                 {
                     commEmergencyStopFlag = 0U;
+                    Approach_NotifyManualCommand();
                 }
                 Comm_Action_Start(cmd_act.action_id, cmd_act.param);
+            }
+            break;
+        }
+
+        case COMM_TYPE_CMD_VISUAL_APPROACH:
+        {
+            Comm_CmdApproach_t cmd_appr;
+            if (Comm_UnpackCmdApproach(rx->data, rx->data_len, &cmd_appr) != 0U)
+            {
+                if (cmd_appr.op == COMM_APPROACH_OP_EXIT)
+                {
+                    commEmergencyStopFlag = 0U;
+                    Approach_RequestExit();
+                }
+                else if (cmd_appr.op == COMM_APPROACH_OP_ENTER)
+                {
+                    commEmergencyStopFlag = 0U;
+                    (void)Approach_RequestEnter();
+                }
+                /* COMM_APPROACH_OP_QUERY(2)：仅回传 0x31 遥测，不改模式、不自动重进 */
             }
             break;
         }
@@ -219,21 +285,35 @@ void Comm_Session_Update1ms(void)
         Comm_ExecuteCommand(&rx, is_dup);
 
         /*
-         * 半双工主从应答：收到一帧有效命令后回一帧 TELEMETRY（原样复制请求 SEQ）；
-         * 重复非 STOP 帧优先返回上次缓存的 26B 遥测载荷。
+         * 半双工主从应答：
+         *   - 0x30 CMD_VISUAL_APPROACH -> 回传 0x31 TELEMETRY_APPROACH (12B)；
+         *   - 0x01~0x05 旧命令         -> 原样回传 0x10 TELEMETRY (26B，100% 零回归)。
          */
-        if ((is_dup == 0U) || (rx.type == COMM_TYPE_CMD_STOP) || (s_has_cached_tlm == 0U))
-        {
-            Comm_BuildLiveTelemetryPayload(s_cached_tlm_payload);
-            s_has_cached_tlm = 1U;
-        }
-
         uint8_t tx_frame[COMM_FRAME_MAX_LEN];
-        uint32_t tx_len = Comm_BuildFrame(tx_frame,
-                                          COMM_TYPE_TELEMETRY,
-                                          rx.seq,
-                                          s_cached_tlm_payload,
-                                          COMM_LEN_TELEMETRY);
+        uint32_t tx_len;
+        if (rx.type == COMM_TYPE_CMD_VISUAL_APPROACH)
+        {
+            uint8_t appr_payload[COMM_LEN_TELEMETRY_APPROACH];
+            Comm_BuildApproachTelemetryPayload(appr_payload);
+            tx_len = Comm_BuildFrame(tx_frame,
+                                     COMM_TYPE_TELEMETRY_APPROACH,
+                                     rx.seq,
+                                     appr_payload,
+                                     COMM_LEN_TELEMETRY_APPROACH);
+        }
+        else
+        {
+            if ((is_dup == 0U) || (rx.type == COMM_TYPE_CMD_STOP) || (s_has_cached_tlm == 0U))
+            {
+                Comm_BuildLiveTelemetryPayload(s_cached_tlm_payload);
+                s_has_cached_tlm = 1U;
+            }
+            tx_len = Comm_BuildFrame(tx_frame,
+                                     COMM_TYPE_TELEMETRY,
+                                     rx.seq,
+                                     s_cached_tlm_payload,
+                                     COMM_LEN_TELEMETRY);
+        }
         if (tx_len > 0U)
         {
             (void)Comm_Uart_SendFrame(tx_frame, tx_len);
@@ -263,6 +343,7 @@ void Comm_Session_Update1ms(void)
                 {
                     commTimeoutCount++;
                 }
+                Approach_OnCommTimeout();
                 Chassis_ForceStop();
             }
         }

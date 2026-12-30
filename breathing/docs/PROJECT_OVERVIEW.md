@@ -7,7 +7,7 @@
 1. 四轮差速底盘
 2. 二维云台与视觉跟随
 3. 激光瞄准指示（独立小任务）
-4. 树莓派 5 + 激光雷达自主导航
+4. 激光雷达自主导航与整机任务
 
 项目根目录：
 
@@ -29,6 +29,7 @@ AI_COLLAB\AI_SYNC.md
 AI_COLLAB\PLAN_STAGE_02.md
 AI_COLLAB\PLAN_STAGE_04.md
 AI_COLLAB\PLAN_STAGE_05.md
+AI_COLLAB\PLAN_STAGE_06.md
 AI_COLLAB\ACCEPTANCE\STAGE_01.md
 AI_COLLAB\ACCEPTANCE\STAGE_02.md
 AI_COLLAB\ACCEPTANCE\STAGE_03.md
@@ -39,7 +40,8 @@ AI_COLLAB\ACCEPTANCE\STAGE_03.md
 ```text
 阶段 1/2/3：完成并收官
 阶段 4：正式融合完成，Closed with Known Limitations
-阶段 5：YOLO、OLED 精简、视觉自主趋近，已规划待人类批准启动
+阶段 5：YOLO、OLED 精简、视觉自主趋近，完成并正式收口
+阶段 6：部署与稳健性优化，已获人类批准启动
 ```
 
 ## 2. 总体架构
@@ -53,7 +55,7 @@ MaixCAM / 激光雷达 / GPS（远期）
 HC-12 / UART / 后续高速链路
               ↓
 STM32F407 主工程 breathing
-  四轮 PID、运动学、IMU、云台、视觉、安全
+  四轮 PID、运动学、IMU、云台、视觉、趋近、安全
               ↓
 电机 / 编码器 / IMU / 云台 / MaixCAM
 ```
@@ -64,7 +66,7 @@ STM32F407 主工程 breathing
 - 云台板内控制器负责步进位置闭环，F407 不重写云台位置 PID。
 - 反重力带用户实现；WorkBuddy 派单和收口；Codex 做阶段末规划与正式文档。
 - 人类负责批准启动、硬件、接线、CubeMX、编译下载和实车签收。
-- 阶段 5 未获人类批准前，不派实现单、不改源码。
+- 阶段 6 已获人类批准启动，必须按 `AI_COLLAB\PLAN_STAGE_06.md` 门禁逐步实施。
 
 ## 3. 主工程硬件与标定
 
@@ -90,7 +92,7 @@ wheelScale[] = 全 1.015f
 
 ```text
 IMU：维特 10 轴裸机，I2C2 PB10/PB11，400 kHz，地址 0x50，6 轴模式，IMU yaw 为主
-OLED：I2C1 PB6/PB7，400 kHz，分页刷新
+OLED：I2C1 PB6/PB7，400 kHz，双页精简，约 3ms 分页刷新
 HC-12：CH002、9600 8N1、FU3、P8
 USART1：PA9=TX、PA10=RX
 通信超时：400 ms
@@ -102,7 +104,7 @@ USART1：PA9=TX、PA10=RX
 Yaw：D36A 第 2 路，TIM8 PC6/PC7 硬件编码器
 Pitch：D36A 第 1 路，PB0/PB1 EXTI0/1 软件四倍频
 STEP/DIR/EN：PA2/PA3/PA4、PC0/PC1/PC2
-视觉：MaixCAM，USART3 PC10/PC11，DMA1_Stream1_CH4
+视觉：MaixCAM Pro，USART3 PC10/PC11，DMA1_Stream1_CH4
 视觉帧：12B，AA55 0C 01 cx cy area XOR 0D
 ```
 
@@ -129,128 +131,128 @@ PID 输出：-100～+100
 上电默认停车
 ```
 
-云台与视觉：
+云台、视觉与趋近：
 
 ```text
 TIM6/TIM7 异步步进和流式续帧
 P1：TIM6/7=1、EXTI0/1=2、SysTick=3、USART3/DMA=4、USART1=5
 I2C1 400kHz + OLED_RefreshPage + 门控
 Gimbal_IsSafeForBlockingIO()
+MaixCAM Pro NPU YOLO red 模型
 双轴视觉跟随
-F05 Pitch 抬头抑制逻辑
+approach.h/.c 视觉自主趋近
+唯一底盘入口 Chassis_SetVelocity()
 ```
 
-HC-12：
+模式二硬护栏：
 
 ```text
-半双工主从轮询
-定长帧 + CRC8 + 序号
-CMD_STOP 最高优先级
-400 ms 无有效帧 → 强制停车
+0 ≤ vx ≤ 0.20 m/s
+|omega| ≤ 0.50 rad/s
+禁止倒车
+上电默认 GIMBAL_ONLY
+仅人工 0x30=1 进入 VISUAL_APPROACH
 ```
 
-视觉安全：
+安全边界：
 
 ```text
-NO_TGT
->500ms TIMEOUT
-GIMBAL_LOST
-CMD_STOP/400ms 双停联动
-Follow_SetSafetyHold()
-Gimbal_SafeHoldCurrent()
+方案 A：CMD_STOP/400ms 双停最高优先级
+NO_TGT 8s 退出趋近
+视觉 TIMEOUT 退出趋近
+GIMBAL_LOST 锁死
+9/9 故障统一进入 Approach_ExecuteSafetyExit()
+Chassis_ForceStop() + Gimbal_SafeHoldCurrent() + 不自动重进
 ```
 
 ## 5. 阶段交付状态
 
 ### 阶段 1：四轮独立速度 PID（完成）
 
-```text
-100 RPM 稳态 96～104
-200 RPM 可稳定跟踪
-阶段验收上限 200 RPM
-```
-
 ### 阶段 2：运动学、里程计与 IMU（完成）
-
-```text
-skid-steer：vx + omega
-四轮目标 RPM 解算
-整车 x / y / yaw
-IMU yaw 融合
-定点转向约 ±0.7°
-```
 
 ### 阶段 3：底盘补测、HC-12 通信与展示层（完成）
 
-```text
-HC-12 主从轮询
-Python 遥测工具
-400 ms 超时停车
-五项补测
-S3-DEMO v1/v2/v3
-```
-
 ### 阶段 4：云台与视觉正式融合（完成，带已知限制）
 
+### 阶段 5：YOLO、OLED 精简与视觉自主趋近（完成并收口）
+
+阶段 5 已交付：
+
 ```text
-F01～F05 全部交付
-双轴异步闭环云台
-USART3 DMA 视觉链路
-B1/B2/B3 全部落地
-方案 A 双停联动
-双轴视觉跟随
-14 个手动 .c
-最新 hex：2026-12-28 15:21:45
+MaixCAM Pro NPU YOLO red 模型，12B 帧与 STM32 通信层零改
+L4 静态四方向、NO_TGT、TIMOUT、GIMBAL_LOST 补测
+OLED 通信/安全页与视觉/云台页
+approach.h/.c 视觉自主趋近
+0x30 CMD_VISUAL_APPROACH / 0x31 TELEMETRY_APPROACH
+9/9 故障统一安全退出
+全车满载联合回归
+Codex 验收 10/10 全过
+```
+
+最终冻结基线：
+
+```text
+15 个手动 .c：原 14 个 + approach.c
+breathing.hex：101,346 bytes
+breathing.axf：1,101,892 bytes
+时间：2026-12-29 11:54:57
 Keil：0 Error / 0 Warning
 ```
 
-收口状态：
+### 阶段 6：部署与稳健性优化（已批准启动）
+
+详见 `AI_COLLAB\PLAN_STAGE_06.md`：
 
 ```text
-Closed with Known Limitations
+S6-00：基线冻结和批准
+S6-01：MaixCAM 现有自启确认与回归
+S6-02：L6 强背光数据与模型重训
+S6-03：L7 中心 Yaw 慢摆治理
+S6-04：Yaw 限幅和跟随速度优化
+S6-05：模式二死区优化
+S6-06：模式二硬护栏安全论证与候选版本
+S6-07：全车联合回归
 ```
 
-已知限制：
+## 6. 阶段 6 决策
+
+优先级：
 
 ```text
-L1：强 EMI 错帧 E 偏高，接受现状
-L2：PITCH_ARRIVE_ERR_CNT=20 保持不变
-L3：纯 LAB 光照敏感，转 YOLO 替换解决
-L4：静态四方向、NO_TGT/TIMOUT、GIMBAL_LOST 补测顺延
+P0：确认并回归 MaixCAM 现有脱机自启能力
+P1：L6 逆光数据与模型重训
+P1：L7 中心 Yaw 慢摆治理
+P2：Yaw 限幅与跟随速度提升
+P2：模式二死区优化
+P3：模式二硬护栏放宽，必须单独安全论证
 ```
 
-### 阶段 5：YOLO、OLED 精简与视觉自主趋近（已规划，待批准）
-
-详见 `AI_COLLAB\PLAN_STAGE_05.md`：
+执行原则：
 
 ```text
-S5-01：MaixCAM Pro NPU YOLO，12B 帧不变
-S5-02：L4 静态补测，作为 YOLO 后第一道实车门禁
-S5-03：OLED 双页精简，底盘遥测移至上位机
-S5-04：模式二视觉自主趋近
-S5-05：安全联动和故障注入测试
-S5-06：全车联合回归
+先建立可重复部署
+再改善感知
+再优化跟踪
+最后才触碰安全边界
 ```
 
-## 6. 阶段 5 架构决策
+硬约束：
 
 ```text
-YOLO：只替换 MaixCAM 视觉前端，STM32 通信层零改动
-L4：作为 YOLO 切换后的第一道实车门禁
-OLED：车端只保留通信/安全页和视觉/云台页
-模式二：云台 Yaw 偏角控制转向，目标面积控制趋近
-控制链：Chassis_SetVelocity → 1ms 运动学 → 四轮 PID
-安全：CMD_STOP/400ms/NO_TGT/TIMEOUT/GIMBAL_LOST 均退出趋近并双停
-HC-12：只负责模式命令和遥测，不进入趋近内环
+L1/L2 保持不变
+模式二硬护栏默认不放宽
+任何护栏放宽必须先有安全论证和人类单独批准
+12B 视觉帧、旧命令、15 个手动 .c 和安全链不得回退
 ```
 
 ## 7. 后续阶段
 
-### 阶段 5：YOLO、OLED 与视觉自主趋近（待批准）
+### 阶段 6：部署与稳健性优化（已批准启动）
 
-按 `AI_COLLAB\PLAN_STAGE_05.md` 执行。
+按 `AI_COLLAB\PLAN_STAGE_06.md` 执行。
 
-### 阶段 6：激光瞄准指示
+### 激光瞄准指示
 
 ```text
 独立 GPIO 小任务
@@ -258,9 +260,9 @@ HC-12：只负责模式命令和遥测，不进入趋近内环
 CMD_STOP / 目标丢失 / 通信超时均关闭
 ```
 
-不做实体发射机构。
+不混入阶段 6 调优，不做实体发射机构。
 
-### 阶段 7：激光雷达和自主导航
+### 激光雷达与自主导航
 
 ```text
 雷达采集
@@ -271,13 +273,12 @@ SLAM
 GPS/RTK：室外全局定位需求出现后接入
 ```
 
-### 阶段 8：整机任务整合
+### 整机任务整合
 
 ```text
 自主导航
 目标发现
 云台瞄准
-模式二或后续导航动作
 任务状态机
 人工接管
 ```
@@ -295,11 +296,15 @@ GPS/RTK：室外全局定位需求出现后接入
 ## 9. 协作红线
 
 ```text
-阶段 5 未获人类批准前，不派实现单、不改源码
+阶段 6 未获人类批准前，不派实现单、不改代码或 .ioc
 同一文件同一时间只能有一个模型修改
 每个开发任务必须限定文件范围
 L1/L2 和全部安全常量不得随意修改
-12B 视觉帧协议不得因 YOLO 升级而改变
+模式二硬护栏未批准不得放宽
+12B 视觉帧和旧通信协议不得随意改变
 实车测试由人类签收，仿真数据不得替代实车结论
 不做实体发射机构
 ```
+
+
+

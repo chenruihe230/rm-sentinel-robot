@@ -441,6 +441,42 @@ class ChassisHmiWindow(QMainWindow):
 
         left_v.addWidget(grp_seq)
 
+        # ==================== 模式二：视觉自主趋近 (S5-04 | 0x30 / 0x31) ====================
+        grp_appr = QGroupBox("模式二：视觉自主趋近 (TYPE 0x30/0x31 | 空旷地面+人工监护)")
+        appr_v = QVBoxLayout(grp_appr)
+        appr_v.setSpacing(3)
+
+        appr_btn_row = QHBoxLayout()
+        self.btn_appr_enter = QPushButton("▶ 进入视觉趋近 (F1 / 0x30=1)")
+        self.btn_appr_enter.setStyleSheet("background-color:#059669;color:#FFFFFF;font-weight:bold;")
+        self.btn_appr_enter.clicked.connect(lambda: self._trigger_approach_cmd(proto.APPROACH_OP_ENTER))
+        appr_btn_row.addWidget(self.btn_appr_enter)
+
+        self.btn_appr_exit = QPushButton("■ 退出视觉趋近 (F2 / 0x30=0)")
+        self.btn_appr_exit.setStyleSheet("background-color:#D97706;color:#FFFFFF;font-weight:bold;")
+        self.btn_appr_exit.clicked.connect(lambda: self._trigger_approach_cmd(proto.APPROACH_OP_EXIT))
+        appr_btn_row.addWidget(self.btn_appr_exit)
+
+        self.shortcut_f1 = QShortcut(QKeySequence(Qt.Key.Key_F1), self)
+        self.shortcut_f1.activated.connect(lambda: self._trigger_approach_cmd(proto.APPROACH_OP_ENTER))
+        self.shortcut_f2 = QShortcut(QKeySequence(Qt.Key.Key_F2), self)
+        self.shortcut_f2.activated.connect(lambda: self._trigger_approach_cmd(proto.APPROACH_OP_EXIT))
+
+        btn_appr_qry = QPushButton("查询 0x31")
+        btn_appr_qry.clicked.connect(lambda: self._trigger_approach_cmd(proto.APPROACH_OP_QUERY))
+        appr_btn_row.addWidget(btn_appr_qry)
+        appr_v.addLayout(appr_btn_row)
+
+        self.lbl_appr_mode = QLabel("模式: GIMBAL_ONLY(默认不趋近) | 状态: IDLE | 故障: NONE")
+        self.lbl_appr_mode.setStyleSheet("color:#00E5FF;font-family:Consolas,monospace;font-weight:bold;")
+        appr_v.addWidget(self.lbl_appr_mode)
+
+        self.lbl_appr_vals = QLabel("YawErr: -- ° | Area: -- | vxCmd: +0.000 m/s | ωCmd: +0.000 rad/s")
+        self.lbl_appr_vals.setStyleSheet("color:#E2E8F0;font-family:Consolas,monospace;")
+        appr_v.addWidget(self.lbl_appr_vals)
+
+        left_v.addWidget(grp_appr)
+
         # ==================== 三、数据区 ====================
         grp_data = QGroupBox("三、实时遥测数据区 (26B TELEMETRY)")
         data_grid = QGridLayout(grp_data)
@@ -511,6 +547,7 @@ class ChassisHmiWindow(QMainWindow):
 
         # 绑定后台线程信号
         self.worker.sig_telemetry.connect(self._on_telemetry)
+        self.worker.sig_approach_telemetry.connect(self._on_approach_telemetry)
         self.worker.sig_raw_frame.connect(self.raw_tab.on_raw_frame)
         self.worker.sig_log.connect(self.append_log)
         self.worker.sig_link_state.connect(self._on_link_state)
@@ -905,6 +942,36 @@ class ChassisHmiWindow(QMainWindow):
             self.append_log("WARN", msg)
         self._refresh_action_ui()
         self.worker.enqueue_mode(fusion_mode)
+
+    def _trigger_approach_cmd(self, op: int) -> None:
+        if not self._ensure_connected():
+            return
+        if op in (proto.APPROACH_OP_ENTER, proto.APPROACH_OP_EXIT):
+            if self.chk_wasd.isChecked():
+                self.chk_wasd.setChecked(False)
+            self._abort_script_queue(f"发送模式二指令 0x30={op}")
+            msg = self.tracker.abort(f"发送模式二指令 0x30={op}")
+            if msg:
+                self.append_log("WARN", msg)
+            self._refresh_action_ui()
+        self.worker.enqueue_approach_cmd(op)
+
+    def _on_approach_telemetry(self, atlm: proto.TelemetryApproachExt) -> None:
+        align_str = "已对准" if atlm.yaw_aligned else "未对准"
+        self.lbl_appr_mode.setText(
+            f"模式: {atlm.mode_name} | 状态: {atlm.state_name} | 故障: {atlm.fault_name}"
+        )
+        if atlm.fault != 0:
+            self.lbl_appr_mode.setStyleSheet("color:#F43F5E;font-family:Consolas,monospace;font-weight:bold;")
+        elif atlm.mode == 2:
+            self.lbl_appr_mode.setStyleSheet("color:#10B981;font-family:Consolas,monospace;font-weight:bold;")
+        else:
+            self.lbl_appr_mode.setStyleSheet("color:#00E5FF;font-family:Consolas,monospace;font-weight:bold;")
+
+        self.lbl_appr_vals.setText(
+            f"YawErr: {atlm.yaw_err_deg:+.2f}°({align_str}) | Area: {atlm.target_area} | "
+            f"vx: {atlm.vx_cmd_mps:+.3f} m/s | ω: {atlm.omega_cmd_rads:+.3f} rad/s"
+        )
 
     def _trigger_timeout_test(self) -> None:
         if not self._ensure_connected():

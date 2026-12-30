@@ -53,20 +53,23 @@ Core/Src/gimbal.c  ← 云台驱动模块
 Core/Src/main.c    ← 主程序，USER CODE 区放业务代码
 ```
 
-## 当前进度（2026-12-23）
+## 当前进度（2026-12-28）
 
 ```text
-✓ CubeMX 最小工程建好，168MHz（期间用户换了新 F407VET6 核心板，全链路验证完好）
-✓ GPIO 发 STEP 跑通、3200 脉冲/圈标定（拨码 MS1/2/3 全 OFF = 1/16）
-✓ TIM8 编码器（PC6/PC7）+ OLED 显示；16 位有符号读数修正
-✓ G01 编码器验证（~4002 计数/圈）✓ G02 Yaw 闭环（偏差 0.1°~0.3°）
-✓ G03 Pitch 轴 + EXTI 软件编码器 + 限位钳位（±100°）+ 双轴共存实车通过
-✓ G04 视觉 MaixCAM 链路打通 + 色块坐标上屏（30fps，12B 帧，NO_TGT/TIMEOUT）
-✓ G05 双轴视觉色块跟随闭环（竖屏 90° 装机，KP=0.22，NO_TGT/TIMEOUT 锁停）
-✓ G03B TIM6/TIM7 异步脉冲 + 梯形变速（丝滑度用户确认达标）
-★ 沙盒阶段 4 核心功能全部闭环（G01~G05 + G03B）
-✓ F01 融合前清点完成（硬件零冲突；阻塞 B1 回调重定义 / B2 OLED 90ms / B3 优先级 / B4 硬件整改）
-★ 正式融合未启动：待人类硬件整改+拍板、Codex 定夺 B1~B3
+✓ 沙盒阶段 4 核心功能全部闭环（G01~G05 + G03B，双轴闭环 + 视觉跟随 + TIM6/7 异步丝滑驱动）
+✓ F01 融合前清点 + Codex 正式规划（breath\AI_COLLAB\PLAN_STAGE_04.md，B1/B2/B3 已拍板）
+✓ 正式融合 F02(Step1 双轴) / F03(Step2 视觉+强 EMI) / F04(Step3 跟随+满载，有条件通过)
+✓ F05 v2 软件侧轻量收口交付 → 阶段 4 ✅ 带已知限制正式收口（Closed with Known Limitations）
+  主工程 breathing 已交付 14 个手动 .c，最新 hex 12-28 15:21:45；当前无派单、无文件锁
+→ 已知限制 L1~L4 移交阶段 5；Codex 规划已定稿（breath\AI_COLLAB\PLAN_STAGE_05.md）
+→ 阶段 5 ✅ 已批准（12-28 15:58）：S5-01 MaixCAM NPU YOLO ✅核心交付签收（12B 帧与 STM32 零改）
+→ S5-02 L4 静态补测 ✅ 通过、S5-02B P_INH 修复 ✅ 通过（四方向全闭环，残余 -9,-11px 进 ±12px 核心死区）
+→ S5-03 OLED 双页精简 ✅ 通过（F39 E0 U0、上位机遥测零回归）
+→ S5-04 模式二视觉自主趋近 ✅ 通过（两轮实车标定 + 9 项强制双停链实证）
+→ S5-05 安全联动与故障注入专项 ✅ 通过（9/9 全路径审计 + 人类综合签收，零代码改动）
+→ 阶段 5 ✅ 实现正式收口（S5-01~06 全过，Codex §八 10/10，15 个手动 .c，hex 101,346B @12-29 11:54:57）
+→ 当前无派单、无锁；移交 Codex 阶段末总览与阶段 6 规划（BRIEF_FOR_CODEX_STAGE_06.md）
+  速览卡：AI_COLLAB\BRIEF_FOR_CODEX_STAGE_05.md；派单/验收：AI_COLLAB\DISPATCHES\STAGE_04\、ACCEPTANCE\STAGE_04.md
 → 不做实体发射机构；激光指示（1 GPIO）后续可选
 ```
 

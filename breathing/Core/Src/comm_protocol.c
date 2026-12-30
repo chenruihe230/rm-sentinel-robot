@@ -28,6 +28,10 @@ int32_t Comm_GetExpectedDataLen(uint8_t type)
             return (int32_t)COMM_LEN_CMD_ACTION;
         case COMM_TYPE_TELEMETRY:
             return (int32_t)COMM_LEN_TELEMETRY;
+        case COMM_TYPE_CMD_VISUAL_APPROACH:
+            return (int32_t)COMM_LEN_CMD_VISUAL_APPROACH;
+        case COMM_TYPE_TELEMETRY_APPROACH:
+            return (int32_t)COMM_LEN_TELEMETRY_APPROACH;
         default:
             return -1;
     }
@@ -277,6 +281,66 @@ uint8_t Comm_UnpackTelemetry(const uint8_t *data, uint32_t len, Comm_Telemetry_t
     tlm->fusion_mode = data[21];
     tlm->drop_count = Comm_ReadU16LE(&data[22]);
     tlm->timeout_count = Comm_ReadU16LE(&data[24]);
+
+    return 1U;
+}
+
+uint32_t Comm_PackCmdApproach(uint8_t *out_data, const Comm_CmdApproach_t *cmd)
+{
+    if ((out_data == NULL) || (cmd == NULL))
+    {
+        return 0U;
+    }
+
+    out_data[0] = cmd->op;
+    return COMM_LEN_CMD_VISUAL_APPROACH;
+}
+
+uint8_t Comm_UnpackCmdApproach(const uint8_t *data, uint32_t len, Comm_CmdApproach_t *cmd)
+{
+    if ((data == NULL) || (cmd == NULL) || (len != COMM_LEN_CMD_VISUAL_APPROACH))
+    {
+        return 0U;
+    }
+
+    cmd->op = data[0];
+    return 1U;
+}
+
+uint32_t Comm_PackTelemetryApproach(uint8_t *out_data, const Comm_TelemetryApproach_t *tlm)
+{
+    if ((out_data == NULL) || (tlm == NULL))
+    {
+        return 0U;
+    }
+
+    out_data[0] = tlm->mode;
+    out_data[1] = tlm->state;
+    out_data[2] = tlm->fault;
+    out_data[3] = tlm->flags;
+    Comm_WriteU16LE(&out_data[4], (uint16_t)tlm->yaw_err_001deg);
+    Comm_WriteU16LE(&out_data[6], tlm->target_area);
+    Comm_WriteU16LE(&out_data[8], (uint16_t)tlm->vx_cmd_mmps);
+    Comm_WriteU16LE(&out_data[10], (uint16_t)tlm->omega_cmd_mradps);
+
+    return COMM_LEN_TELEMETRY_APPROACH;
+}
+
+uint8_t Comm_UnpackTelemetryApproach(const uint8_t *data, uint32_t len, Comm_TelemetryApproach_t *tlm)
+{
+    if ((data == NULL) || (tlm == NULL) || (len != COMM_LEN_TELEMETRY_APPROACH))
+    {
+        return 0U;
+    }
+
+    tlm->mode             = data[0];
+    tlm->state            = data[1];
+    tlm->fault            = data[2];
+    tlm->flags            = data[3];
+    tlm->yaw_err_001deg   = (int16_t)Comm_ReadU16LE(&data[4]);
+    tlm->target_area      = Comm_ReadU16LE(&data[6]);
+    tlm->vx_cmd_mmps      = (int16_t)Comm_ReadU16LE(&data[8]);
+    tlm->omega_cmd_mradps = (int16_t)Comm_ReadU16LE(&data[10]);
 
     return 1U;
 }

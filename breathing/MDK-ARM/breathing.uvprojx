@@ -657,6 +657,11 @@
               <FileType>1</FileType>
               <FilePath>..\Core\Src\follow.c</FilePath>
             </File>
+            <File>
+              <FileName>approach.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\approach.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

@@ -340,7 +340,7 @@ void Follow_Update(void)
     s_pitch_inhibited = 0U;
   }
 
-  if ((s_pitch_inhibited != 0U) && (s_filt_dy > 0.0f))
+  if ((FOLLOW_PITCH_INHIBIT_EN != 0) && (s_pitch_inhibited != 0U) && (s_filt_dy > 0.0f))
   {
     /* 已触发抬头抑制且仍要求抬头：暂停下发抬头增量，保持当前角 HOLD */
     moved_p         = 0U;
@@ -355,7 +355,7 @@ void Follow_Update(void)
                                 Gimbal_Pitch_SetTargetDeg);
 
     /* 仅监控连续单调抬头（dy > 0 且实际下发了抬头目标）是否带来画面收敛 */
-    if ((moved_p != 0U) && (s_filt_dy > 0.0f))
+    if ((FOLLOW_PITCH_INHIBIT_EN != 0) && (moved_p != 0U) && (s_filt_dy > 0.0f))
     {
       if (s_pitch_up_streak == 0U)
       {

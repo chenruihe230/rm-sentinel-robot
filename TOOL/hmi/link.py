@@ -51,6 +51,9 @@ class MockStm32Simulator:
         self.act_start_y = 0.0
         self.act_start_yaw = 0.0
         self.act_target_yaw = 0.0
+        self.appr_mode = 1   # 1=GIMBAL_ONLY, 2=VISUAL_APPROACH, 0=MANUAL
+        self.appr_state = 0
+        self.appr_fault = 0
 
     def _abort_action(self) -> None:
         if self.act_state == 1:
@@ -172,9 +175,54 @@ class MockStm32Simulator:
 
         mtype = parsed.msg_type
         if mtype == proto.TYPE_CMD_STOP:
+            if self.appr_mode == 2:
+                self.appr_mode = 1
+                self.appr_state = 5
+                self.appr_fault = 1
             self._force_stop()
+        elif mtype == proto.TYPE_CMD_VISUAL_APPROACH and len(parsed.data) == 1:
+            op = parsed.data[0]
+            if op == proto.APPROACH_OP_EXIT:
+                self._force_stop()
+                self.appr_mode = 1
+                self.appr_state = 0
+                self.appr_fault = 0
+            elif op == proto.APPROACH_OP_ENTER:
+                self._abort_action()
+                self.vx = 0.0
+                self.omega = 0.0
+                self.appr_mode = 2
+                self.appr_state = 2
+                self.appr_fault = 0
+            appr_payload = struct.pack(
+                "<BBBBhHhh",
+                self.appr_mode,
+                self.appr_state,
+                self.appr_fault,
+                0x0F if self.appr_mode == 2 else 0x0E,
+                0,
+                3200,
+                140 if self.appr_mode == 2 else 0,
+                0,
+            )
+            return proto.build_frame_ext(proto.TYPE_TELEMETRY_APPROACH, parsed.seq, appr_payload)
         elif mtype != proto.TYPE_CMD_POLL:
-            # ★ 单一司机规则：非 POLL 指令先 Abort 当前动作
+            # ★ 单一司机规则：非 POLL 指令先 Abort 当前动作；若处于趋近则按人工接管强制退出
+            if self.appr_mode == 2:
+                self._force_stop()
+                self.appr_mode = 0
+                self.appr_state = 5
+                self.appr_fault = 9
+                tlm_zero = struct.pack(
+                    "<4h4b4h2B2H",
+                    0, 0, 0, 0, 0, 0, 0, 0,
+                    max(-32768, min(32767, int(round(self.x_m * 1000.0)))),
+                    max(-32768, min(32767, int(round(self.y_m * 1000.0)))),
+                    max(-32768, min(32767, int(round(self.odom_yaw_deg * 100.0)))),
+                    max(-32768, min(32767, int(round(self.imu_yaw_deg * 100.0)))),
+                    0x01, self.fusion_mode, self.drop_count, self.timeout_count,
+                )
+                return proto.build_frame_ext(proto.TYPE_TELEMETRY, parsed.seq, tlm_zero)
             self._abort_action()
             if mtype == proto.TYPE_CMD_VEL and len(parsed.data) == 4:
                 vx_mm, w_mrad = struct.unpack("<hh", parsed.data)
@@ -255,6 +303,7 @@ class SerialLinkWorker(QThread):
     """后台半双工串口收发线程：严格遵守发一帧 -> 等回帧 -> 下一周期，绝不阻塞 GUI 主线程。"""
 
     sig_telemetry = Signal(object, dict)             # (TelemetryExt, stats_dict)
+    sig_approach_telemetry = Signal(object)          # (TelemetryApproachExt,)
     sig_raw_frame = Signal(str, str, bytes, str, bool)  # (dir, time_str, raw_bytes, breakdown, is_manual)
     sig_log = Signal(str, str)                       # (level, message)
     sig_link_state = Signal(bool, str)               # (connected, description)
@@ -333,6 +382,23 @@ class SerialLinkWorker(QThread):
             (proto.TYPE_CMD_MODE, payload, None, True, f"下发模式 CMD_MODE: {m_str}")
         )
 
+    def enqueue_approach_cmd(self, op: int) -> None:
+        """下发模式二视觉自主趋近指令 CMD_VISUAL_APPROACH(0x30)：0=退出, 1=进入, 2=纯查询。"""
+        if op in (proto.APPROACH_OP_EXIT, proto.APPROACH_OP_ENTER):
+            self._active_mode = "POLL"
+            self._hold_vx = 0.0
+            self._hold_omega = 0.0
+        payload = proto.pack_cmd_approach(op)
+        is_manual = op != proto.APPROACH_OP_QUERY
+        op_desc = {
+            proto.APPROACH_OP_EXIT: "退出视觉趋近 (0x30=0)",
+            proto.APPROACH_OP_ENTER: "人工请求进入视觉趋近 (0x30=1)",
+            proto.APPROACH_OP_QUERY: "",
+        }.get(op, f"0x30 op={op}")
+        self._cmd_queue.put(
+            (proto.TYPE_CMD_VISUAL_APPROACH, payload, None, is_manual, op_desc)
+        )
+
     def enqueue_raw_frame(self, msg_type: int, seq_override: Optional[int], data: bytes) -> None:
         """从原始帧工具页发送自定义帧。"""
         self._cmd_queue.put(
@@ -384,6 +450,7 @@ class SerialLinkWorker(QThread):
                 return
 
         seq = 0
+        poll_cycle = 0
         stats = {
             "tx": 0,
             "rx": 0,
@@ -418,8 +485,13 @@ class SerialLinkWorker(QThread):
                     msg_type = proto.TYPE_CMD_VEL
                     payload = proto.pack_cmd_vel(self._hold_vx, self._hold_omega)
                 else:
-                    msg_type = proto.TYPE_CMD_POLL
-                    payload = b""
+                    poll_cycle += 1
+                    if (poll_cycle % 5) == 0:
+                        msg_type = proto.TYPE_CMD_VISUAL_APPROACH
+                        payload = proto.pack_cmd_approach(proto.APPROACH_OP_QUERY)
+                    else:
+                        msg_type = proto.TYPE_CMD_POLL
+                        payload = b""
 
                 use_seq = (seq_override & 0xFF) if seq_override is not None else seq
                 tx_frame = proto.build_raw_frame(msg_type, use_seq, payload)
@@ -431,6 +503,7 @@ class SerialLinkWorker(QThread):
                 t0 = time.monotonic()
                 rx_raw: Optional[bytes] = None
                 parsed_tlm: Optional[proto.TelemetryExt] = None
+                parsed_appr: Optional[proto.TelemetryApproachExt] = None
 
                 if mock_sim is not None:
                     time.sleep(0.025)
@@ -439,6 +512,8 @@ class SerialLinkWorker(QThread):
                         p = proto.parse_frame_ext(rx_raw)
                         if p is not None and p.msg_type == proto.TYPE_TELEMETRY:
                             parsed_tlm = proto.unpack_telemetry_ext(p.data)
+                        elif p is not None and p.msg_type == proto.TYPE_TELEMETRY_APPROACH:
+                            parsed_appr = proto.unpack_telemetry_approach(p.data)
                 elif ser is not None:
                     try:
                         ser.write(tx_frame)
@@ -455,6 +530,10 @@ class SerialLinkWorker(QThread):
                                     rx_raw = proto.build_frame_ext(p.msg_type, p.seq, p.data)
                                     parsed_tlm = proto.unpack_telemetry_ext(p.data)
                                     break
+                                if p is not None and p.msg_type == proto.TYPE_TELEMETRY_APPROACH:
+                                    rx_raw = proto.build_frame_ext(p.msg_type, p.seq, p.data)
+                                    parsed_appr = proto.unpack_telemetry_approach(p.data)
+                                    break
                     except serial.SerialException as exc:
                         self.sig_log.emit("ERR", f"串口读写异常: {exc}")
                         time.sleep(0.1)
@@ -463,7 +542,7 @@ class SerialLinkWorker(QThread):
                 stats["tx"] += 1
                 stats["mode"] = self._active_mode
 
-                if parsed_tlm is not None and rx_raw is not None:
+                if (parsed_tlm is not None or parsed_appr is not None) and rx_raw is not None:
                     stats["rx"] += 1
                     stats["rtt_ms"] = rtt_ms
                     stats["rtt_sum_ms"] += rtt_ms
@@ -485,6 +564,8 @@ class SerialLinkWorker(QThread):
 
                 if parsed_tlm is not None:
                     self.sig_telemetry.emit(parsed_tlm, dict(stats))
+                if parsed_appr is not None:
+                    self.sig_approach_telemetry.emit(parsed_appr)
 
                 if seq_override is None:
                     seq = (seq + 1) & 0xFF

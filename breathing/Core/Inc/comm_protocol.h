@@ -69,17 +69,26 @@ extern "C" {
 #define COMM_TYPE_CMD_POLL         0x01U
 #define COMM_TYPE_CMD_VEL          0x02U
 #define COMM_TYPE_CMD_STOP         0x03U
-#define COMM_TYPE_CMD_MODE         0x04U
-#define COMM_TYPE_CMD_ACTION       0x05U
-#define COMM_TYPE_TELEMETRY        0x10U
+#define COMM_TYPE_CMD_MODE              0x04U
+#define COMM_TYPE_CMD_ACTION            0x05U
+#define COMM_TYPE_TELEMETRY             0x10U
+#define COMM_TYPE_CMD_VISUAL_APPROACH   0x30U
+#define COMM_TYPE_TELEMETRY_APPROACH    0x31U
 
 /* 各 TYPE 固定载荷长度（字节） */
-#define COMM_LEN_CMD_POLL          0U
-#define COMM_LEN_CMD_VEL           4U
-#define COMM_LEN_CMD_STOP          0U
-#define COMM_LEN_CMD_MODE          1U
-#define COMM_LEN_CMD_ACTION        3U
-#define COMM_LEN_TELEMETRY         26U
+#define COMM_LEN_CMD_POLL               0U
+#define COMM_LEN_CMD_VEL                4U
+#define COMM_LEN_CMD_STOP               0U
+#define COMM_LEN_CMD_MODE               1U
+#define COMM_LEN_CMD_ACTION             3U
+#define COMM_LEN_TELEMETRY              26U
+#define COMM_LEN_CMD_VISUAL_APPROACH    1U
+#define COMM_LEN_TELEMETRY_APPROACH     12U
+
+/* 0x30 CMD_VISUAL_APPROACH 操作码定义 */
+#define COMM_APPROACH_OP_EXIT           0x00U  /* 0 = 退出趋近 */
+#define COMM_APPROACH_OP_ENTER          0x01U  /* 1 = 人工请求进入趋近 */
+#define COMM_APPROACH_OP_QUERY          0x02U  /* 2 = 仅查询 0x31 遥测（不改模式、不自动重进） */
 
 /* Comm_ParseFrame 返回错码 */
 #define COMM_PARSE_OK              ((int8_t)0)
@@ -123,6 +132,25 @@ typedef struct
     uint16_t timeout_count;   /* 通信超时停车计数，2B */
 } Comm_Telemetry_t;
 
+/* CMD_VISUAL_APPROACH (0x30, 1B) 解析结构 */
+typedef struct
+{
+    uint8_t op;               /* 0=退出趋近, 1=进入趋近, 2=纯查询0x31遥测 */
+} Comm_CmdApproach_t;
+
+/* TELEMETRY_VISUAL_APPROACH (0x31, 12B) 载荷结构（小端逐字节编解码） */
+typedef struct
+{
+    uint8_t  mode;             /* 0=MANUAL, 1=GIMBAL_ONLY, 2=VISUAL_APPROACH，1B */
+    uint8_t  state;            /* Approach_State_t，1B */
+    uint8_t  fault;            /* Approach_Fault_t 故障退出原因，1B */
+    uint8_t  flags;            /* bit0=aligned, bit1=tgt_ok, bit2=imu_ok, bit3=gim_ok, bit4=safe_hold，1B */
+    int16_t  yaw_err_001deg;   /* 云台相对车头 Yaw 偏角 (0.01°)，2B */
+    uint16_t target_area;      /* 视觉目标像素面积，2B */
+    int16_t  vx_cmd_mmps;      /* 趋近线速度指令 (mm/s, >=0)，2B */
+    int16_t  omega_cmd_mradps; /* 趋近转向角速度指令 (mrad/s)，2B */
+} Comm_TelemetryApproach_t;
+
 /* 通用解析帧结构 */
 typedef struct
 {
@@ -148,6 +176,10 @@ uint32_t Comm_PackCmdAction(uint8_t *out_data, const Comm_CmdAction_t *cmd);
 uint8_t  Comm_UnpackCmdAction(const uint8_t *data, uint32_t len, Comm_CmdAction_t *cmd);
 uint32_t Comm_PackTelemetry(uint8_t *out_data, const Comm_Telemetry_t *tlm);
 uint8_t  Comm_UnpackTelemetry(const uint8_t *data, uint32_t len, Comm_Telemetry_t *tlm);
+uint32_t Comm_PackCmdApproach(uint8_t *out_data, const Comm_CmdApproach_t *cmd);
+uint8_t  Comm_UnpackCmdApproach(const uint8_t *data, uint32_t len, Comm_CmdApproach_t *cmd);
+uint32_t Comm_PackTelemetryApproach(uint8_t *out_data, const Comm_TelemetryApproach_t *tlm);
+uint8_t  Comm_UnpackTelemetryApproach(const uint8_t *data, uint32_t len, Comm_TelemetryApproach_t *tlm);
 
 #ifdef __cplusplus
 }
